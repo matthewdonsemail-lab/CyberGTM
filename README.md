@@ -78,14 +78,10 @@ Nothing is sent, posted or followed without `--live` and the name of who approve
 
 ## Set up
 
-You need:
+**[How to run it, step by step](guides/HOW_TO_RUN.md)**: what to install, how to sign in, how to find people and reply, and
+what to do when something goes wrong.
 
-- Blood 0.0.26 in `~/.blood`, and Clang in `~/.blood/llvm`
-- [Bun](https://bun.sh)
-- Log in the folder `../log`, with your X account signed in and a SubQ key
-- treg, signed in
-
-Link Log once by running `bun link` in `../log`. Then, here:
+In short, with [Blood](https://github.com/anomalyco/blood) 0.0.26, [Bun](https://bun.sh), Log and treg ready:
 
 ```powershell
 bun install
@@ -102,15 +98,6 @@ Copy-Item settings.example.json settings.json
 ```powershell
 .\cybergtm.exe find
 ```
-
-`scripts/blood.ps1` runs Blood on Windows with the libraries it needs. It expects the Visual C++ build tools in
-`C:\BuildTools`.
-
-| Setting in `settings.json` | What it is |
-|---|---|
-| `account` | Your X handle, as Log knows it |
-| `seed_post` | The id of a post that shows what to look for. May stay empty |
-| `tweets` | A JSON file with your own tweets, for `corpus` |
 
 Keys do not go in this folder. Log finds the SubQ key, and treg keeps its own sign-in. Git ignores `settings.json` and
 `data/`, which holds the posts and people that were found.
