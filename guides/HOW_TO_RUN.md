@@ -17,7 +17,7 @@ From an empty Windows PC to a ranked list of founders, and then to a reply. Step
 | Bun | [bun.sh](https://bun.sh) | `bun --version` |
 | Clang 16 or newer | `winget install LLVM.LLVM` | `& "$env:ProgramFiles\LLVM\bin\clang.exe" --version` |
 | Visual Studio Build Tools, with "Desktop development with C++" | [Microsoft](https://visualstudio.microsoft.com/downloads/) | Step 3 |
-| Blood 0.0.26 | [Blood on Windows](https://github.com/anomalyco/blood/blob/main/docs/windows-bootstrap.md), under "Install it" | Step 3 |
+| Blood 0.0.26 | [Blood on Windows](https://github.com/anomalyco/blood/blob/HEAD/docs/windows-bootstrap.md#install-it) | Step 3 |
 | Log | [Log's install guide](https://github.com/matthewdonsemail-lab/log/blob/main/docs/install.md) | `log --help` |
 | treg | [treg.to](https://treg.to) | `treg balance` |
 
@@ -193,8 +193,9 @@ A post id is the number at the end of the link in the list.
 | `log stopped reading profiles: rateLimited` | X's limit. Wait an hour, then run `decide`: it goes on without searching again |
 | `log stopped reading profiles: governorBlocked` | Log pauses after a refusal from X, and says for how long. Wait, then run `decide` |
 | `log's X session was busy with another call for a minute` | Another program is using your X account through Log. Run `decide` later |
-| `SQLITE_BUSY`, or the database is locked | Another `cybergtm.exe` is running. Let it finish |
+| `Another cybergtm command has the database. Run this again when it ends.` | Only one command runs at a time. Let `find` finish |
 | `providerOutOfCredit`, or treg refuses a call | Top up SubQ, or run `treg topup` |
+| `treg: could not reach https://treg.to` | The run goes on without that part. The next `find` does it again |
 | `0 good fits` | Run `find` again later, or widen `searches.txt` |
 
 ## Change what it looks for
