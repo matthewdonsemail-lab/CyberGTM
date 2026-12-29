@@ -22,7 +22,11 @@ const out = {
   items: [] as { tweet_url: string; status: string; sent_id: string; sent_url: string; result: string }[],
   replies: [] as { id: string; handle: string; text: string; at: string; url: string; to_url: string }[],
 };
-const reason = (error: LogRefusal) => (error.answer.stderr || error.answer.stdout || error.message).trim();
+// Log's own code and detail say why. Its stderr also holds ordinary progress lines.
+const reason = (error: LogRefusal) => {
+  const { code, detail } = (error.answer.data ?? {}) as { code?: string; detail?: string };
+  return ([code, detail].filter(Boolean).join(": ") || error.answer.stderr || error.answer.stdout || error.message).trim();
+};
 // Log lets one call at a time onto the X session, so a long one from another program can hold up a read here.
 const LONGEST_READ_MS = 60_000;
 const inTime = <T>(work: Promise<T>): Promise<T> => {
