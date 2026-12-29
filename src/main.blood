@@ -1,0 +1,389 @@
+namespace cybergtm
+
+/// What belongs to one owner. It is read from settings.json, which git ignores.
+@derive(std.Json)
+struct Settings {
+    /// The owner's X account, as log knows it.
+    account: str,
+    /// The id of a post that shows what to look for, or nothing.
+    seed_post: str = "",
+    /// A JSON file with the owner's own tweets, for `corpus`.
+    tweets: str = "",
+}
+
+fn settings() -> Settings needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    std.json.decode<Settings>(std.sys.Fs.read_text("settings.json")?)?
+}
+
+/// The owner's lists are read again after this many seconds.
+const CIRCLE_LASTS: i64 = 24 * 3600
+
+/// Somebody's followers are read again after this many seconds.
+const SHARED_LASTS: i64 = 7 * 24 * 3600
+
+/// Profiles are read on the owner's own X session, so only so many in one run. The rest wait for the next one.
+const MOST_PROFILES: i64 = 20
+
+const MOST_SHARED: i64 = 25
+
+/// So many of the best posts show Savant how founders word it.
+const LEARNS_FROM: i64 = 20
+
+/// Finds companies on X that say they are under attack, and helps the owner reply to them.
+@derive(cli.Command)
+enum Cmd {
+    @cli.Command(help: "search X, let SubQ pick the good fits, count the followers they share with you, and rank them")
+    Find,
+    @cli.Command(help: "load your own tweets and let SubQ sort them")
+    Corpus,
+    @cli.Command(help: "decide on the posts already found, without searching again")
+    Decide,
+    @cli.Command(help: "read who follows you and whom you follow")
+    Circle,
+    @cli.Command(help: "the good fits, the best first")
+    List {
+        @cli.Command(help: "the people SubQ or you turned down instead") bad: bool,
+        @cli.Command(help: "only accounts an organization has linked on X") affiliates: bool,
+    },
+    @cli.Command(help: "say yourself whether somebody is a good or a bad fit; SubQ learns from it")
+    Judge { @cli.Command(positional: true) handle: str, @cli.Command(positional: true) verdict: str },
+    @cli.Command(help: "one post, with your own replies of the kind that suits it")
+    Brief { @cli.Command(positional: true) post: str },
+    @cli.Command(help: "check a reply against your voice and the house style, and keep it")
+    Draft { @cli.Command(positional: true) post: str, @cli.Command(positional: true) text: str },
+    @cli.Command(help: "every draft and where it stands")
+    Drafts,
+    @cli.Command(help: "approve a draft that passed")
+    Approve { @cli.Command(positional: true) post: str, @cli.Command(help: "who approved it") by: str },
+    @cli.Command(help: "show when the approved replies would go out; --live sends them")
+    Send {
+        @cli.Command(help: "who approved them") by: str,
+        @cli.Command(default: "2h", help: "how long to spread them over, such as 2h or 90m") window: str,
+        @cli.Command(default: "120", help: "least seconds between two replies, 30 or more") min_gap: i64,
+        live: bool,
+    },
+    @cli.Command(help: "try a follow; --live does it")
+    Follow { @cli.Command(positional: true) handle: str, @cli.Command(help: "who approved it") by: str, live: bool },
+    @cli.Command(help: "read what became of the replies, who answered and who followed back")
+    Watch,
+}
+
+fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+fn one_line(text: str) -> str { text.replace("\n", " ") }
+
+fn sort_posts(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
+    let items = cybergtm.posts.unread()?
+    if items.is_empty() { return }
+    let asked = items.len()
+    let says = cybergtm.bridge.subq<cybergtm.posts.Written, cybergtm.posts.Reading>("posts", items, [])?
+    for r in says.readings { cybergtm.posts.save_reading(r)? }
+    cybergtm.posts.save_run("posts", says.readings.len().to_i64(), says.input_tokens, now)?
+    say("SubQ sorted ${says.readings.len()} of $asked new posts")?
+}
+
+/// Has SubQ decide who is a good fit, from the whole profile and the owner's own verdicts.
+fn decide_fits(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
+    let items = cybergtm.posts.undecided()?
+    if items.is_empty() { return }
+    let asked = items.len()
+    let says = cybergtm.bridge.subq<cybergtm.posts.Written, cybergtm.posts.Fit>("fits", items, cybergtm.posts.judged()?)?
+    for f in says.readings { cybergtm.posts.save_fit(f)? }
+    cybergtm.posts.save_run("fits", says.readings.len().to_i64(), says.input_tokens, now)?
+    say("SubQ decided on ${says.readings.len()} of $asked posts and their writers")?
+}
+
+fn circle(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+    let says = cybergtm.bridge.treg(cybergtm.bridge.TregAsk { kind: "circle", handles: [settings()?.account] })?
+    if says.known.is_empty() { return }
+    cybergtm.people.save_circle(says.known, now)?
+    say("${says.known.len()} people read, ${cybergtm.people.mutuals()?.len()} of them mutual")?
+}
+
+/// Has SubQ guess from the name and the post alone, so the likeliest founders have their profile read first.
+fn guess(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
+    let items = cybergtm.posts.unguessed()?
+    if items.is_empty() { return }
+    let says = cybergtm.bridge.subq<cybergtm.posts.Written, cybergtm.posts.Fit>("fits", items, cybergtm.posts.judged()?)?
+    for f in says.readings { cybergtm.posts.save_guess(f)? }
+    cybergtm.posts.save_run("guesses", says.readings.len().to_i64(), says.input_tokens, now)?
+}
+
+fn read_profiles(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+    let handles = cybergtm.people.without_profile(MOST_PROFILES)?
+    if handles.is_empty() { return }
+    let asked = handles.len()
+    let says = cybergtm.bridge.x(cybergtm.bridge.XAsk { kind: "profiles", account: settings()?.account, handles })?
+    for p in says.profiles { cybergtm.people.save_profile(p, now)? }
+    if !says.ok { say("log stopped reading profiles: ${one_line(says.detail)}")? }
+    say("${says.profiles.len()} of $asked profiles read, ${cybergtm.people.without_profile(1000)?.len()} still waiting")?
+}
+
+fn count_shared(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
+    let handles = cybergtm.people.without_shared(now - SHARED_LASTS, MOST_SHARED)?
+    if handles.is_empty() { return }
+    let asked = handles.len()
+    let says = cybergtm.bridge.treg(cybergtm.bridge.TregAsk { kind: "shared", handles, circle: cybergtm.people.circle_ids()? })?
+    for one in says.sharers { cybergtm.people.save_shared(one, now)? }
+    say("the followers of ${says.sharers.len()} of $asked people were compared with yours")?
+}
+
+fn rank(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
+    let pool = cybergtm.posts.pool()?
+    if pool.is_empty() { return }
+    let asked = pool.len()
+    let says = cybergtm.bridge.subq<cybergtm.posts.Pooled, cybergtm.posts.Ranked>("rank", pool, cybergtm.posts.judged()?)?
+    for k in says.readings { cybergtm.posts.save_rank(k)? }
+    cybergtm.posts.save_run("rank", says.readings.len().to_i64(), says.input_tokens, now)?
+    say("Savant ranked ${says.readings.len()} of $asked posts\n")?
+}
+
+fn find(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+    let seed_post = settings()?.seed_post
+    if !seed_post.is_empty() && !cybergtm.posts.has(seed_post)? {
+        let seed = cybergtm.bridge.treg(cybergtm.bridge.TregAsk { kind: "post", post_id: seed_post })?
+        for p in seed.posts { cybergtm.posts.save(p, true, now)? }
+    }
+    if cybergtm.people.circle_read_at()? < now - CIRCLE_LASTS { circle(now)? }
+    let queries: Vec<str> = []
+    for line in std.sys.Fs.read_text("searches.txt")?.lines() {
+        if !line.trim().is_empty() { queries.push(line.trim().clone()) }
+    }
+    search(queries, now)?
+    pick(now)?
+    search_again(now)?
+    decide(now)?
+}
+
+fn search(queries: Vec<str>, now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
+    let asked = queries.len()
+    let says = cybergtm.bridge.treg(cybergtm.bridge.TregAsk { kind: "search", queries: queries.clone() })?
+    for p in says.posts { cybergtm.posts.save(p, false, now)? }
+    say("${says.posts.len()} posts came back from $asked searches")?
+}
+
+/// Has Savant write new searches in the language of the best posts, and runs them.
+fn search_again(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
+    let good = cybergtm.posts.best(LEARNS_FROM)?
+    if good.is_empty() { return }
+    let says = cybergtm.bridge.new_searches(good, cybergtm.posts.used()?)?
+    cybergtm.posts.save_run("searches", says.readings.len().to_i64(), says.input_tokens, now)?
+    let fresh: Vec<str> = []
+    for s in says.readings {
+        if cybergtm.posts.save_search(s, now)? {
+            say("  Savant searches: ${s.query}")?
+            fresh.push(s.query.clone())
+        }
+    }
+    if !fresh.is_empty() { search(fresh, now)? }
+}
+
+/// Sorts what came back, reads the writers' profiles, and picks the good fits.
+fn pick(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+    sort_posts(now)?
+    guess(now)?
+    read_profiles(now)?
+    decide_fits(now)?
+}
+
+fn decide(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+    pick(now)?
+    count_shared(now)?
+    rank(now)?
+    list(true, false)?
+}
+
+fn corpus(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+    let saved = std.json.decode<Vec<cybergtm.corpus.Saved>>(std.sys.Fs.read_text(settings()?.tweets)?)?
+    for t in saved { cybergtm.corpus.save(t)? }
+    let items = cybergtm.corpus.unread()?
+    say("${saved.len()} of your tweets loaded, ${items.len()} not sorted yet")?
+    if items.is_empty() { return }
+    let says = cybergtm.bridge.subq<cybergtm.posts.Item, cybergtm.corpus.Reading>("own", items, [])?
+    for r in says.readings { cybergtm.corpus.save_reading(r)? }
+    cybergtm.posts.save_run("own", says.readings.len().to_i64(), says.input_tokens, now)?
+    say("SubQ sorted ${says.readings.len()}")?
+}
+
+fn show(r: cybergtm.posts.Found) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let place = if r.score is .Some(n) { "${n.round().to_i64()}  " } else { "" }
+    let shared = if r.shared > 0 { ", ${r.shared} shared followers: ${r.shared_with}" } else { "" }
+    let verdict = if r.judged is .Some(v) { ", you said $v" } else { "" }
+    let more = if r.more > 0 { "  (+${r.more} more posts)" } else { "" }
+    say("$place@${r.username}, ${r.name}, ${r.who ?? "unknown"}$verdict, ${r.tie}, ${r.followers} followers$shared")?
+    say("  ${one_line(r.bio)}  ${r.website}")?
+    say("  ${r.posted_on}  ${r.url}$more")?
+    say("  > ${one_line(r.text)}")?
+    if !r.why.is_empty() { say("  Savant: ${r.why}")? }
+    say("")?
+}
+
+priv fn list(good: bool, affiliates_only: bool) needs { std.sys.Stdio, sql.Db } fails { std.sys.IoError, sql.Error } {
+    let rows = cybergtm.posts.found(cybergtm.posts.Show { good, affiliates_only })?
+    for r in rows { show(r)? }
+    let which = if good { "good" } else { "bad" }
+    say("${rows.len()} $which fits")?
+}
+
+fn judge(handle: str, verdict: str, now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
+    if verdict != "good" && verdict != "bad" {
+        say("say good or bad")?
+        return
+    }
+    if !cybergtm.posts.judge(handle, verdict, now)? {
+        say("nobody called @$handle was found")?
+        return
+    }
+    say("@$handle is a $verdict fit")?
+    decide_fits(now)?
+}
+
+fn brief(post: str) needs { std.sys.Stdio, sql.Db } fails { std.sys.IoError, sql.Error } {
+    if cybergtm.posts.one(post)? is .Some(p) {
+        show(p)?
+        let style = p.style ?? "reaction"
+        say("What suits it: $style. Your own, for the way you write them:")?
+        for e in cybergtm.corpus.examples(style)? { say("- ${one_line(e.text)}")? }
+    } else {
+        say("no post $post that counts")?
+    }
+}
+
+fn draft(post: str, text: str, now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+    if cybergtm.posts.one(post)? is .Some(p) {
+        if !cybergtm.replies.is_open(post)? {
+            say("that reply is with the queue already, so it stays as it is")?
+            return
+        }
+        let target = cybergtm.replies.Target { handle: p.username.clone(), tweet_url: p.url.clone(), text: text.clone(), post_text: p.text.clone() }
+        let says = cybergtm.bridge.x(cybergtm.bridge.XAsk { kind: "check", account: settings()?.account, targets: [target] })?
+        if says.voice is .Some(v) {
+            let refusal = if says.ok { "" } else { says.detail.clone() }
+            cybergtm.replies.save(post, text, v, refusal, now)?
+            for d in cybergtm.replies.all()? { if d.post_id == post { show_draft(d)? } }
+        } else {
+            say("not checked, so not kept: ${says.detail}")?
+        }
+    } else {
+        say("no post $post that counts")?
+    }
+}
+
+fn drafts() needs { std.sys.Stdio, sql.Db } fails { std.sys.IoError, sql.Error } {
+    for d in cybergtm.replies.all()? { show_draft(d)? }
+}
+
+fn show_draft(d: cybergtm.replies.Draft) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let by = if d.approved_by.is_empty() { "" } else { ", approved by ${d.approved_by}" }
+    say("${d.post_id} @${d.username}: ${d.status}$by, voice ${d.voice} of ${d.voice_needed} needed")?
+    say("  ${d.text}")?
+    if !d.note.is_empty() { say("  ${one_line(d.note)}")? }
+}
+
+/// Hands the approved replies over. A live run can take hours, and an open database shuts every other command out,
+/// so it is closed while the run is waited for.
+fn send(by: str, window: str, min_gap: i64, live: bool) needs { cybergtm.bridge.World } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+    let targets: Vec<cybergtm.replies.Target> = []
+    provide { sql.sqlite.Open(cybergtm.schema.PATH, .{}) } {
+        cybergtm.schema.migrate()?
+        targets = cybergtm.replies.approved(by)?
+        // Marked before the call: if the answer is lost, these are never handed over a second time.
+        if live { cybergtm.replies.mark(by, "approved", "sending", seconds())? }
+    }
+    if targets.is_empty() {
+        say("nothing approved by $by is waiting")?
+        return
+    }
+    let says = cybergtm.bridge.x(cybergtm.bridge.XAsk { kind: "send", account: settings()?.account, by: by.clone(), live, targets, window: window.clone(), min_gap })?
+    for p in says.plan { say("${p.at}  @${p.handle}")? }
+    if !says.detail.is_empty() { say(says.detail)? }
+    if live {
+        provide { sql.sqlite.Open(cybergtm.schema.PATH, .{}) } {
+            let queue_read = watch(seconds())?
+            // log said no and its queue does not have these, so they were never handed over.
+            if queue_read && !says.ok && !says.lost { cybergtm.replies.mark(by, "sending", "approved", seconds())? }
+        }
+    } else {
+        say("A trial: nothing was sent.")?
+    }
+}
+
+fn follow(handle: str, by: str, live: bool) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+    if cybergtm.people.to_follow(handle)? is .Some(id) {
+        let says = cybergtm.bridge.x(cybergtm.bridge.XAsk { kind: "follow", account: settings()?.account, by: by.clone(), live, user_id: id.clone() })?
+        if live && says.ok { cybergtm.people.save_follow(id, by)? }
+        say(says.detail)?
+    } else {
+        say("@$handle is followed already, or was never found")?
+    }
+}
+
+/// Copies what became of the replies. False when log's queue could not be read.
+fn watch(now: i64) -> bool needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+    let says = cybergtm.bridge.x(cybergtm.bridge.XAsk { kind: "watch", account: settings()?.account, sent_urls: cybergtm.replies.sent_urls()? })?
+    if !says.ok { say("not read: ${says.detail}")? }
+    for item in says.items { cybergtm.replies.follow_up(item, now)? }
+    for a in says.replies { cybergtm.replies.save_answer(a)? }
+    drafts()?
+    for a in cybergtm.replies.answers()? { say("@${a.handle} answered: ${one_line(a.text)}  ${a.url}")? }
+    says.ok
+}
+
+fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+fn run(cmd: Cmd) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+    std.sys.Fs.make_dir_all("data")?
+    if cmd is .Send { by, window, min_gap, live } {
+        send(by, window, min_gap, live)?
+        return
+    }
+    provide { sql.sqlite.Open(cybergtm.schema.PATH, .{}) } {
+        cybergtm.schema.migrate()?
+        let now = seconds()
+        match cmd {
+            .Find => find(now)?,
+            .Corpus => corpus(now)?,
+            .Decide => decide(now)?,
+            .Circle => circle(now)?,
+            .List { bad, affiliates } => list(!bad, affiliates)?,
+            .Judge { handle, verdict } => judge(handle, verdict, now)?,
+            .Brief { post } => brief(post)?,
+            .Draft { post, text } => draft(post, text, now)?,
+            .Drafts => drafts()?,
+            .Approve { post, by } => {
+                if !cybergtm.replies.approve(post, by, now)? { say("no draft for $post that passed its checks")? }
+                drafts()?
+            },
+            .Send { .. } => {},
+            .Follow { handle, by, live } => follow(handle, by, live)?,
+            .Watch => {
+                let _ = watch(now)?
+                circle(now)?
+                for handle in cybergtm.people.followed_back()? { say("@$handle followed back")? }
+            },
+        }
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+    provide { std.sys.Host } {
+        let cmd = cli.parse_self<Cmd>() catch { u => {
+            std.sys.Stdio.write_out(u.message)?
+            return u.code
+        } }
+        if !std.sys.Fs.exists("settings.json")? {
+            std.sys.Stdio.eprintln("Copy settings.example.json to settings.json and fill it in first.")
+            return 1
+        }
+        run(cmd) catch {
+            sql.Error.Busy | sql.Error.Connection => {
+                std.sys.Stdio.eprintln("Another cybergtm command has the database. Run this again when it ends.")
+                return 1
+            },
+            _ => ?
+        }
+        0
+    }
+}

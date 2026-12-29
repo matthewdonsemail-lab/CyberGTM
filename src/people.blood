@@ -1,0 +1,123 @@
+/// The accounts behind the posts: their profile, their organization, and whether the owner and they follow each other.
+namespace cybergtm.people
+
+/// A profile read through log. Nobody has the handle any more when `found` is false.
+@derive(std.Json)
+pub struct Profile {
+    pub handle: str,
+    pub found: bool,
+    pub name: str,
+    pub bio: str,
+    pub website: str,
+    pub location: str,
+    pub followers: i64,
+    pub following: i64,
+}
+
+/// Which of the owner's circle are among the `read` newest followers of `handle`.
+@derive(std.Json)
+pub struct Sharer { pub handle: str, pub read: i64, pub known: Vec<str> }
+
+/// Somebody who follows the owner, or whom the owner follows.
+@derive(std.Json)
+pub struct Known {
+    pub id: str,
+    pub username: str,
+    pub name: str,
+    pub bio: str,
+    pub location: str,
+    pub followers: i64,
+    pub following: i64,
+    pub follows_us: bool,
+    pub we_follow: bool,
+}
+
+@derive(sql.Row)
+priv struct Handle { username: str }
+
+fn names(rows: Vec<Handle>) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows { out.push(row.username.clone()) }
+    move out
+}
+
+pub fn save_profile(p: Profile, now: i64) needs { sql.Db } fails { sql.Error } {
+    if !p.found {
+        let _ = sql"UPDATE accounts SET profile_checked_at = $now WHERE lower(username) = lower(${p.handle})".exec()?
+        return
+    }
+    let _ = sql"UPDATE accounts SET name = ${p.name}, bio = ${p.bio}, website = ${p.website}, location = ${p.location},
+        followers = ${p.followers}, following = ${p.following}, profile_checked_at = $now WHERE lower(username) = lower(${p.handle})".exec()?
+}
+
+/// Accounts with a post that counts and a profile nobody has read, the likeliest fits first.
+pub fn without_profile(most: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    names(sql"SELECT w.username FROM wanted w JOIN posts p ON p.id = w.id WHERE w.profile_checked_at IS NULL
+        GROUP BY w.account_id ORDER BY max(p.guess) DESC, max(w.own_attack) DESC, max(w.created_at) DESC LIMIT $most".query_as<Handle>()?)
+}
+
+/// Good fits whose followers were not read since `before`.
+pub fn without_shared(before: i64, most: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    names(sql"SELECT username FROM wanted WHERE good = 1 AND coalesce(shared_checked_at, 0) < $before
+        GROUP BY account_id ORDER BY max(fit) DESC LIMIT $most".query_as<Handle>()?)
+}
+
+/// The ids of everybody who follows the owner or whom the owner follows.
+pub fn circle_ids() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for row in sql"SELECT account_id AS id FROM ties WHERE follows_us = 1 OR we_follow = 1".query_as<Id>()? { out.push(row.id.clone()) }
+    move out
+}
+
+pub fn save_shared(s: Sharer, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM shared_followers WHERE account_id IN (SELECT id FROM accounts WHERE lower(username) = lower(${s.handle}))".exec()?
+    for follower in s.known {
+        let _ = sql"INSERT OR IGNORE INTO shared_followers(account_id, follower_id)
+            SELECT id, $follower FROM accounts WHERE lower(username) = lower(${s.handle})".exec()?
+    }
+    let _ = sql"UPDATE accounts SET shared_checked_at = $now WHERE lower(username) = lower(${s.handle})".exec()?
+}
+
+/// Keeps everybody who follows the owner or whom the owner follows. `all` must be both whole lists: whoever is missing has no tie any more.
+pub fn save_circle(all: Vec<Known>, now: i64) needs { sql.Db } fails { sql.Error } {
+    for k in all {
+        let _ = sql"INSERT INTO accounts(id, username, name, bio, location, followers, following)
+            VALUES(${k.id}, ${k.username}, ${k.name}, ${k.bio}, ${k.location}, ${k.followers}, ${k.following})
+            ON CONFLICT(id) DO UPDATE SET username = excluded.username, name = excluded.name, bio = excluded.bio,
+            location = excluded.location, followers = excluded.followers, following = excluded.following".exec()?
+        let _ = sql"INSERT INTO ties(account_id, follows_us, we_follow, checked_at) VALUES(${k.id}, ${k.follows_us}, ${k.we_follow}, $now)
+            ON CONFLICT(account_id) DO UPDATE SET follows_us = excluded.follows_us, we_follow = excluded.we_follow, checked_at = excluded.checked_at".exec()?
+    }
+    let _ = sql"UPDATE ties SET follows_us = 0, we_follow = 0, checked_at = $now WHERE checked_at < $now".exec()?
+}
+
+/// When the lists were last read, or 0.
+pub fn circle_read_at() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce(max(checked_at), 0) FROM ties".scalar<i64>()?
+}
+
+pub fn mutuals() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    names(sql"SELECT a.username FROM ties t JOIN accounts a ON a.id = t.account_id
+        WHERE t.follows_us = 1 AND t.we_follow = 1 ORDER BY a.username".query_as<Handle>()?)
+}
+
+/// Whoever was followed through `follow` and follows the owner now.
+pub fn followed_back() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    names(sql"SELECT a.username FROM ties t JOIN accounts a ON a.id = t.account_id
+        WHERE t.followed_by <> '' AND t.follows_us = 1 ORDER BY a.username".query_as<Handle>()?)
+}
+
+/// The X id of a handle to follow, or none when the owner follows it already or it was never found.
+pub fn to_follow(handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT a.id FROM accounts a LEFT JOIN ties t ON t.account_id = a.id
+        WHERE lower(a.username) = lower($handle) AND coalesce(t.we_follow, 0) = 0".query_opt<Id>()?.map { move row => row.id }
+}
+
+@derive(sql.Row)
+priv struct Id { id: str }
+
+/// Not a reading of the lists, so it is dated 0.
+pub fn save_follow(account_id: str, by: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO ties(account_id, follows_us, we_follow, followed_by, checked_at) VALUES($account_id, 0, 1, $by, 0)
+        ON CONFLICT(account_id) DO UPDATE SET we_follow = 1, followed_by = excluded.followed_by".exec()?
+}

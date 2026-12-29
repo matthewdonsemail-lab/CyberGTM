@@ -1,0 +1,129 @@
+/// The database: one file. A later change to its tables is a new migration after the first.
+namespace cybergtm.schema
+
+pub const PATH: str = "data/cybergtm.db"
+
+/// `wanted` is everybody worth a second look: a post that says its writer is attacked, by an account with a check mark or
+/// by somebody with a tie to the owner. `good` is the owner's own verdict where there is one, and otherwise SubQ's, from
+/// the whole profile. `guess` is SubQ's first view, before the profile is read.
+const FIRST: str = """
+CREATE TABLE accounts(
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  name TEXT NOT NULL,
+  bio TEXT NOT NULL DEFAULT '',
+  website TEXT NOT NULL DEFAULT '',
+  location TEXT NOT NULL DEFAULT '',
+  followers INTEGER NOT NULL DEFAULT 0,
+  following INTEGER NOT NULL DEFAULT 0,
+  verified INTEGER NOT NULL DEFAULT 0,
+  verification_type TEXT NOT NULL DEFAULT '',
+  org_name TEXT NOT NULL DEFAULT '',
+  org_url TEXT NOT NULL DEFAULT '',
+  org_label TEXT NOT NULL DEFAULT '',
+  affiliates INTEGER NOT NULL DEFAULT 0,
+  profile_checked_at INTEGER,
+  shared_checked_at INTEGER,
+  judged TEXT CHECK(judged IN ('good', 'bad')),
+  judged_at INTEGER
+);
+CREATE TABLE posts(
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  text TEXT NOT NULL,
+  url TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  likes INTEGER NOT NULL,
+  replies INTEGER NOT NULL,
+  reposts INTEGER NOT NULL,
+  quotes INTEGER NOT NULL,
+  views INTEGER NOT NULL,
+  is_seed INTEGER NOT NULL DEFAULT 0,
+  found_by TEXT NOT NULL DEFAULT '',
+  first_seen_at INTEGER NOT NULL,
+  own_attack REAL,
+  about TEXT,
+  style TEXT,
+  who TEXT,
+  own_hit REAL,
+  guess REAL,
+  fit REAL,
+  score REAL,
+  why TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX posts_account ON posts(account_id);
+CREATE INDEX posts_created ON posts(created_at);
+CREATE TABLE own_tweets(
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  url TEXT NOT NULL,
+  posted_on TEXT NOT NULL,
+  views INTEGER NOT NULL,
+  likes INTEGER NOT NULL,
+  score REAL NOT NULL,
+  style TEXT,
+  helps REAL
+);
+CREATE TABLE ties(
+  account_id TEXT PRIMARY KEY REFERENCES accounts(id),
+  follows_us INTEGER NOT NULL,
+  we_follow INTEGER NOT NULL,
+  followed_by TEXT NOT NULL DEFAULT '',
+  checked_at INTEGER NOT NULL
+);
+CREATE TABLE drafts(
+  post_id TEXT PRIMARY KEY REFERENCES posts(id),
+  text TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN
+    ('refused', 'ready', 'approved', 'sending', 'pending', 'sent', 'held', 'blocked', 'gone', 'failed', 'skipped')),
+  voice REAL NOT NULL,
+  voice_needed REAL NOT NULL,
+  note TEXT NOT NULL,
+  approved_by TEXT NOT NULL DEFAULT '',
+  sent_url TEXT NOT NULL DEFAULT '',
+  changed_at INTEGER NOT NULL
+);
+CREATE TABLE answers(
+  id TEXT PRIMARY KEY,
+  post_id TEXT NOT NULL REFERENCES posts(id),
+  handle TEXT NOT NULL,
+  text TEXT NOT NULL,
+  url TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE TABLE subq_runs(
+  id INTEGER PRIMARY KEY,
+  what TEXT NOT NULL,
+  items INTEGER NOT NULL,
+  input_tokens INTEGER NOT NULL,
+  ran_at INTEGER NOT NULL
+);
+CREATE TABLE shared_followers(
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  follower_id TEXT NOT NULL REFERENCES accounts(id),
+  PRIMARY KEY(account_id, follower_id)
+) WITHOUT ROWID;
+CREATE TABLE searches(query TEXT PRIMARY KEY, made_at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE VIEW wanted AS
+  SELECT p.id, p.account_id, p.text, p.url, p.about, p.style, p.likes, p.created_at, p.is_seed, p.who, p.fit, p.own_attack, p.score, p.why,
+    a.username, a.name, a.bio, a.website, a.location, a.followers, a.following, a.verification_type, a.org_name, a.org_label,
+    a.profile_checked_at, a.shared_checked_at, a.judged, a.judged_at,
+    coalesce(t.follows_us = 1 AND t.we_follow = 1, 0) AS mutual,
+    CASE WHEN t.follows_us = 1 AND t.we_follow = 1 THEN 'mutual' WHEN t.follows_us = 1 THEN 'follower'
+      WHEN t.we_follow = 1 THEN 'following' ELSE 'new' END AS tie,
+    (SELECT count(*) FROM shared_followers s WHERE s.account_id = a.id) AS shared,
+    (SELECT coalesce(group_concat('@' || username, ' '), '') FROM (SELECT f.username FROM shared_followers s JOIN accounts f ON f.id = s.follower_id
+      WHERE s.account_id = a.id ORDER BY f.followers DESC LIMIT 5)) AS shared_with,
+    CASE WHEN a.judged IS NOT NULL THEN a.judged = 'good' ELSE coalesce(p.fit >= 0.5 AND p.own_hit >= 0.5, 0) END AS good
+  FROM posts p JOIN accounts a ON a.id = p.account_id LEFT JOIN ties t ON t.account_id = a.id
+  WHERE (a.verified = 1 OR t.follows_us = 1 OR t.we_follow = 1)
+    AND (p.is_seed = 1 OR (p.own_attack >= 0.5 AND p.about NOT IN ('selling', 'news')));
+"""
+
+pub fn migrate() needs { sql.Db } fails { sql.Error } {
+    let steps: Vec<sql.Migration> = [
+        sql.Migration { version: 1, name: "first", up: FIRST },
+    ]
+    let _ = sql.migrate(steps)?
+}

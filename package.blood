@@ -1,0 +1,15 @@
+/// Finds X posts from companies that say they are under attack, and keeps them in SQLite.
+Package {
+    name: "cybergtm"
+    version: "0.1.0"
+    toolchain: "0.0.26"
+    src: "src"
+    entry: "cybergtm.main"
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+    grants: [
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+    ]
+}
