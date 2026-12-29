@@ -36,7 +36,7 @@ fn status(id: str) -> str needs { sql.Db } fails { sql.Error } {
     "none"
 }
 
-test "only an attack on the writer by a verified or mutual account is looked at, and SubQ decides who is good" {
+test "only an attack on the writer by a verified or mutual account is looked at, and SubQ Snap decides who is good" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         cybergtm.schema.migrate()?
         for id in ["own", "news", "advert", "unsure"] { cybergtm.posts.save(post(id, "ada", true), false, 10)? }
@@ -62,7 +62,7 @@ test "only an attack on the writer by a verified or mutual account is looked at,
     }
 }
 
-test "the owner's verdict wins over SubQ's, becomes an example, and has the others decided again" {
+test "the owner's verdict wins over SubQ Snap's, becomes an example, and has the others decided again" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         cybergtm.schema.migrate()?
         for who in ["ada", "bob"] {
@@ -116,7 +116,7 @@ test "a profile is read once, also when nobody has the handle any more" {
     }
 }
 
-test "shared followers come only from the owner's circle, and Savant's order wins, one post for each person" {
+test "shared followers come only from the owner's circle, and SubQ Savant's order wins, one post for each person" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         cybergtm.schema.migrate()?
         cybergtm.people.save_circle([known("fan", true, false), known("pal", true, true)], 9)?
@@ -160,11 +160,11 @@ test "everybody is new, a mutual, a follower or followed, and a search is kept o
             let want = if r.username == "pal" { "mutual" } else if r.username == "fan" { "follower" } else if r.username == "idol" { "following" } else { "new" }
             assert r.tie == want
         }
-        let one = cybergtm.posts.Search { query: "(\"our app\" OR \"our site\") (ddos)" }
+        let one = "(\"our app\" OR \"our site\") (ddos)"
         assert cybergtm.posts.save_search(one, 11)?
         assert !cybergtm.posts.save_search(one, 12)?
         let found = post("p9", "ada", true)
-        found.query = one.query.clone()
+        found.query = one.clone()
         cybergtm.posts.save(found, false, 13)?
         cybergtm.posts.save_reading(reading("p9", 0.9, .Telling))?
         let used = cybergtm.posts.used()?
@@ -172,6 +172,41 @@ test "everybody is new, a mutual, a follower or followed, and a search is kept o
         assert cybergtm.posts.best(2)?.len() == 2
         for who in ["p9", "zoe"] { cybergtm.posts.save_guess(fit(who, if who == "p9" { 0.9 } else { 0.2 }))? }
         assert cybergtm.people.without_profile(1)?[0] == "ada"
+    }
+}
+
+test "a search never asks for the same days twice, and one that does well runs again" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        // 29 December 2026, noon
+        let now = 1798545600
+        let day = 86400
+        let query = "(ddos) (we OR our OR my)"
+        assert cybergtm.posts.save_search(query, now)?
+        let first = cybergtm.posts.days(query, now)?
+        assert first.len() == 1 && first[0].days == ""
+        // It failed, so it is still to do.
+        assert cybergtm.posts.days(query, now + day)?[0].days == ""
+        cybergtm.posts.save_ran(query, now)?
+        let second = cybergtm.posts.days(query, now + day)?
+        assert second.len() == 2
+        assert second[0].days == "since:2026-12-29"
+        assert second[1].days == "since:2026-12-16 until:2026-12-23"
+        cybergtm.posts.save_ran(query, now + day)?
+        let third = cybergtm.posts.days(query, now + day)?
+        assert third[0].days == "since:2026-12-30"
+        assert third[1].days == "since:2026-12-09 until:2026-12-16"
+        for _ in 0..5 { cybergtm.posts.save_ran(query, now + day)? }
+        assert cybergtm.posts.days(query, now + day)?.len() == 1
+
+        assert cybergtm.posts.proven(5)?.is_empty()
+        for id in ["a", "b"] {
+            let p = post(id, id, true)
+            p.query = query.clone()
+            cybergtm.posts.save(p, false, now)?
+            cybergtm.posts.save_reading(reading(id, 0.9, .Telling))?
+        }
+        assert cybergtm.posts.proven(5)? == [query]
     }
 }
 
@@ -249,7 +284,7 @@ test "somebody the owner follows already is not followed again, and whoever left
     }
 }
 
-test "SubQ's answer is refused when it names a choice we do not know" {
+test "SubQ Snap's answer is refused when it names a choice we do not know" {
     let good = r#"{"id":"1","style":"ownResult","confidence":1.0,"own_attack":0.5,"about":"telling"}"#
     assert cybergtm.corpus.name_of(std.json.decode<cybergtm.posts.Reading>(good)?.style) == "ownResult"
     let bad = r#"{"id":"1","style":"poetry","confidence":1.0,"own_attack":0.5,"about":"telling"}"#

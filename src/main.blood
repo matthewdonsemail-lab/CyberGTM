@@ -26,15 +26,18 @@ const MOST_PROFILES: i64 = 20
 
 const MOST_SHARED: i64 = 25
 
-/// So many of the best posts show Savant how founders word it.
+/// So many of the best posts show SubQ Savant how founders word it.
 const LEARNS_FROM: i64 = 20
+
+/// How many earlier searches that did well run again, over days they have not looked at.
+const MOST_PROVEN: i64 = 10
 
 /// Finds companies on X that say they are under attack, and helps the owner reply to them.
 @derive(cli.Command)
 enum Cmd {
-    @cli.Command(help: "search X, let SubQ pick the good fits, count the followers they share with you, and rank them")
+    @cli.Command(help: "search X, let SubQ Snap pick the good fits, count the followers they share with you, and rank them")
     Find,
-    @cli.Command(help: "load your own tweets and let SubQ sort them")
+    @cli.Command(help: "load your own tweets and let SubQ Snap sort them")
     Corpus,
     @cli.Command(help: "decide on the posts already found, without searching again")
     Decide,
@@ -42,10 +45,10 @@ enum Cmd {
     Circle,
     @cli.Command(help: "the good fits, the best first")
     List {
-        @cli.Command(help: "the people SubQ or you turned down instead") bad: bool,
+        @cli.Command(help: "the people SubQ Snap or you turned down instead") bad: bool,
         @cli.Command(help: "only accounts an organization has linked on X") affiliates: bool,
     },
-    @cli.Command(help: "say yourself whether somebody is a good or a bad fit; SubQ learns from it")
+    @cli.Command(help: "say yourself whether somebody is a good or a bad fit; SubQ Snap learns from it")
     Judge { @cli.Command(positional: true) handle: str, @cli.Command(positional: true) verdict: str },
     @cli.Command(help: "one post, with your own replies of the kind that suits it")
     Brief { @cli.Command(positional: true) post: str },
@@ -81,10 +84,10 @@ fn sort_posts(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.
     let says = cybergtm.bridge.subq<cybergtm.posts.Written, cybergtm.posts.Reading>("posts", items, [])?
     for r in says.readings { cybergtm.posts.save_reading(r)? }
     cybergtm.posts.save_run("posts", says.readings.len().to_i64(), says.input_tokens, now)?
-    say("SubQ sorted ${says.readings.len()} of $asked new posts")?
+    say("SubQ Snap sorted ${says.readings.len()} of $asked new posts")?
 }
 
-/// Has SubQ decide who is a good fit, from the whole profile and the owner's own verdicts.
+/// Has SubQ Snap decide who is a good fit, from the whole profile and the owner's own verdicts.
 fn decide_fits(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
     let items = cybergtm.posts.undecided()?
     if items.is_empty() { return }
@@ -92,7 +95,7 @@ fn decide_fits(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys
     let says = cybergtm.bridge.subq<cybergtm.posts.Written, cybergtm.posts.Fit>("fits", items, cybergtm.posts.judged()?)?
     for f in says.readings { cybergtm.posts.save_fit(f)? }
     cybergtm.posts.save_run("fits", says.readings.len().to_i64(), says.input_tokens, now)?
-    say("SubQ decided on ${says.readings.len()} of $asked posts and their writers")?
+    say("SubQ Snap decided on ${says.readings.len()} of $asked posts and their writers")?
 }
 
 fn circle(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
@@ -102,7 +105,7 @@ fn circle(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoEr
     say("${says.known.len()} people read, ${cybergtm.people.mutuals()?.len()} of them mutual")?
 }
 
-/// Has SubQ guess from the name and the post alone, so the likeliest founders have their profile read first.
+/// Has SubQ Snap guess from the name and the post alone, so the likeliest founders have their profile read first.
 fn guess(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
     let items = cybergtm.posts.unguessed()?
     if items.is_empty() { return }
@@ -137,7 +140,7 @@ fn rank(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoErro
     let says = cybergtm.bridge.subq<cybergtm.posts.Pooled, cybergtm.posts.Ranked>("rank", pool, cybergtm.posts.judged()?)?
     for k in says.readings { cybergtm.posts.save_rank(k)? }
     cybergtm.posts.save_run("rank", says.readings.len().to_i64(), says.input_tokens, now)?
-    say("Savant ranked ${says.readings.len()} of $asked posts\n")?
+    say("SubQ Savant ranked ${says.readings.len()} of $asked posts\n")?
 }
 
 fn find(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
@@ -151,29 +154,45 @@ fn find(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoErro
     for line in std.sys.Fs.read_text("searches.txt")?.lines() {
         if !line.trim().is_empty() { queries.push(line.trim().clone()) }
     }
+    for query in cybergtm.posts.proven(MOST_PROVEN)? {
+        if !queries.contains(query) { queries.push(query.clone()) }
+    }
     search(queries, now)?
     pick(now)?
     search_again(now)?
     decide(now)?
 }
 
+/// Runs each search over the days it has not looked at yet.
 fn search(queries: Vec<str>, now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
     let asked = queries.len()
-    let says = cybergtm.bridge.treg(cybergtm.bridge.TregAsk { kind: "search", queries: queries.clone() })?
-    for p in says.posts { cybergtm.posts.save(p, false, now)? }
-    say("${says.posts.len()} posts came back from $asked searches")?
+    let searches: Vec<cybergtm.posts.Days> = []
+    for query in queries {
+        let _ = cybergtm.posts.save_search(query, now)?
+        for one in cybergtm.posts.days(query, now)? { searches.push(one.clone()) }
+    }
+    let says = cybergtm.bridge.treg(cybergtm.bridge.TregAsk { kind: "search", searches })?
+    let fresh: i64 = 0
+    for p in says.posts {
+        if !cybergtm.posts.has(p.id)? { fresh += 1 }
+        cybergtm.posts.save(p, false, now)?
+    }
+    for query in says.ran { cybergtm.posts.save_ran(query, now)? }
+    say("${says.posts.len()} posts came back from $asked searches, $fresh of them new")?
 }
 
-/// Has Savant write new searches in the language of the best posts, and runs them.
+/// Has SubQ Savant write many new searches in the language of the best posts and SubQ Snap pick the good ones, and runs those.
 fn search_again(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
     let good = cybergtm.posts.best(LEARNS_FROM)?
     if good.is_empty() { return }
     let says = cybergtm.bridge.new_searches(good, cybergtm.posts.used()?)?
     cybergtm.posts.save_run("searches", says.readings.len().to_i64(), says.input_tokens, now)?
     let fresh: Vec<str> = []
+    if says.readings.is_empty() { return }
+    say("SubQ Savant wrote ${says.readings[0].written} new searches, and SubQ Snap picked ${says.readings.len()}:")?
     for s in says.readings {
-        if cybergtm.posts.save_search(s, now)? {
-            say("  Savant searches: ${s.query}")?
+        if cybergtm.posts.save_search(s.query, now)? {
+            say("  ${s.query}")?
             fresh.push(s.query.clone())
         }
     }
@@ -204,7 +223,7 @@ fn corpus(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoEr
     let says = cybergtm.bridge.subq<cybergtm.posts.Item, cybergtm.corpus.Reading>("own", items, [])?
     for r in says.readings { cybergtm.corpus.save_reading(r)? }
     cybergtm.posts.save_run("own", says.readings.len().to_i64(), says.input_tokens, now)?
-    say("SubQ sorted ${says.readings.len()}")?
+    say("SubQ Snap sorted ${says.readings.len()}")?
 }
 
 fn show(r: cybergtm.posts.Found) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -216,7 +235,7 @@ fn show(r: cybergtm.posts.Found) needs { std.sys.Stdio } fails { std.sys.IoError
     say("  ${one_line(r.bio)}  ${r.website}")?
     say("  ${r.posted_on}  ${r.url}$more")?
     say("  > ${one_line(r.text)}")?
-    if !r.why.is_empty() { say("  Savant: ${r.why}")? }
+    if !r.why.is_empty() { say("  SubQ Savant: ${r.why}")? }
     say("")?
 }
 

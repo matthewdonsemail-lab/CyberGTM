@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { createTregClient } from "@listeningkit/log/src/extensions/treg/index.ts";
 
 type Request =
-  | { kind: "search"; queries: string[] }
+  | { kind: "search"; searches: { query: string; days: string }[] }
   | { kind: "circle"; handles: string[] }
   | { kind: "shared"; handles: string[]; circle: string[] }
   | { kind: "post"; post_id: string };
@@ -16,9 +16,9 @@ const POST = "getxapi.x.post.detail";
 
 const DAYS_BACK = 45;
 const since = new Date(Date.now() - DAYS_BACK * 86_400_000).toISOString().slice(0, 10);
-// A search may say itself whether it wants replies, and from when.
-const complete = (query: string) =>
-  [query, "filter:blue_verified lang:en", /filter:replies/.test(query) ? "" : "-filter:replies", /(since|within_time):/.test(query) ? "" : `since:${since}`]
+// `days` says which days to search. Empty means the first time, over all of them. A search may say itself if it wants replies.
+const complete = (query: string, days: string) =>
+  [query, "filter:blue_verified lang:en", /filter:replies/.test(query) ? "" : "-filter:replies", days || `since:${since}`]
     .filter(Boolean).join(" ");
 // X's "Top" finds other posts than "Latest", and far more of them are about a real attack.
 const ORDERS = ["Latest", "Top"];
@@ -76,11 +76,13 @@ async function each<In, Out>(items: In[], work: (item: In) => Promise<Out[]>, er
 }
 
 const PICKED = "[.id,.text,.createdUtc,.likeCount,.replyCount,.retweetCount,.quoteCount,.viewCount,.authorId,.authorUsername,.authorName,.authorFollowers,.authorVerified,.authorVerificationType]";
-async function search({ query, order }: { query: string; order: string }) {
+const finished = new Map<string, number>();
+async function search({ query, days, order }: { query: string; days: string; order: string }) {
   const jq = `{rows: [.data.items[] | ${PICKED}]}`;
-  const answer = await call(SEARCH, { method: "POST", params: { jq }, data: { query: complete(query), limit: PAGE, queryType: order } });
+  const answer = await call(SEARCH, { method: "POST", params: { jq }, data: { query: complete(query, days), limit: PAGE, queryType: order } });
   const rows: any[] | undefined = answer?.output?.rows;
   if (!Array.isArray(rows)) throw new Error(`unexpected search answer: ${JSON.stringify(answer).slice(0, 300)}`);
+  finished.set(query, (finished.get(query) ?? 0) + 1);
   return rows.map(([id, text, created, likes, replies, reposts, quotes, views, author_id, username, name, followers, verified, kind]) => ({
     id, text, created_at: created ?? 0, likes: likes ?? 0, replies: replies ?? 0, reposts: reposts ?? 0, quotes: quotes ?? 0, views: views ?? 0,
     account: { id: author_id, username, name: name ?? "", followers: followers ?? 0, verified: verified === true, verification_type: kind ?? "" },
@@ -145,9 +147,12 @@ async function post(id: string) {
 
 const request = JSON.parse(readFileSync(process.argv[2]!, "utf8")) as Request;
 const errors: string[] = [];
-const posts = request.kind === "search" ? await each(request.queries.flatMap((query) => ORDERS.map((order) => ({ query, order }))), search, errors)
+const posts = request.kind === "search" ? await each(request.searches.flatMap((one) => ORDERS.map((order) => ({ ...one, order }))), search, errors)
   : request.kind === "post" ? await each([request.post_id], post, errors) : [];
 const known = request.kind === "circle" ? await each(request.handles, circle, errors) : [];
 const circleOf = request.kind === "shared" ? new Set(request.circle) : new Set<string>();
 const sharers = request.kind === "shared" ? await each(request.handles, (handle) => shared(handle, circleOf), errors) : [];
-console.log(JSON.stringify({ posts, known, sharers, errors }));
+// A search counts as run only when each of its calls came back, so days that failed are searched again.
+const asked = request.kind === "search" ? request.searches.map(({ query }) => query) : [];
+const ran = [...new Set(asked)].filter((query) => finished.get(query) === ORDERS.length * asked.filter((one) => one === query).length);
+console.log(JSON.stringify({ posts, ran, known, sharers, errors }));

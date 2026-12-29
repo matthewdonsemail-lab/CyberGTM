@@ -19,8 +19,8 @@ Read from the source of Log 0.10.0 (`d994e77`) and Blood 0.0.26. Paths starting 
 | 3. Say what each post is | `find` | Log: `createDecisionsClient`. New: the questions |
 | 4. Read the profiles | `find` | Log: `twitter.posts`, on the owner's own X session |
 | 5. Decide who is a good fit | `find`, `judge` | Log: `createDecisionsClient`. New: the questions, and the owner's verdicts as examples |
-| 6. Search again in the language of the best posts | `find` | New: the call to SubQ Savant, with Log's `subqKey`. Then steps 2 to 5 once more |
-| 7. Count shared followers, then rank the pool | `find` | Log's treg client: `getxapi.x.user.followers`. Savant ranks |
+| 6. Write 30 searches in the language of the best posts, pick 10 and run them | `find` | New: the calls to SubQ Savant, with Log's `subqKey`, and to SubQ Snap. Then steps 2 to 5 once more |
+| 7. Count shared followers, then rank the pool | `find` | Log's treg client: `getxapi.x.user.followers`. SubQ Savant ranks |
 | 8. Sort the owner's own tweets | `corpus` | Log: `createDecisionsClient`. New: the questions |
 | 9. Show a post next to the owner's own replies | `brief` | New |
 | 10. Check a draft | `draft` | Log: `voice`, then a trial of `twitter.queueSend` |
@@ -29,7 +29,7 @@ Read from the source of Log 0.10.0 (`d994e77`) and Blood 0.0.26. Paths starting 
 | 13. Follow | `follow` | Log: `twitter.followLive` |
 | 14. What became of it | `watch` | Log: `twitter.queueShow` and `twitter.notifications`. Follow-backs: step 1 again |
 
-An agent or the owner writes the words of a draft. SubQ only answers questions with a choice, a yes-or-no or a score, so it
+An agent or the owner writes the words of a draft. SubQ Snap only answers questions with a choice, a yes-or-no or a score, so it
 cannot write one.
 
 ## What Log has
@@ -51,6 +51,9 @@ cannot write one.
 price check, and never repeats a call. `bridge/treg.ts` uses its `call`. The SDK has the same as `treg.callLive`.
 
 ### SubQ
+
+Two models: **SubQ Snap** (`subq-snap-preview`) answers a choice, a yes-or-no or a score, and **SubQ Savant**
+(`subq-savant-1.4`) writes the new searches and ranks the pool.
 
 `createDecisionsClient` (`log/subq/decisions/client.ts:34`) takes a `state` and named questions, and tries again on a 429
 or a 5xx. `subqKey` (`:15`) finds the key where Log keeps it.
@@ -97,7 +100,7 @@ lists come from treg.
 | File | What it does |
 |---|---|
 | `src/schema.blood` | Every table, and `wanted`: the posts worth a second look, and which are `good` |
-| `src/posts.blood` | Posts, who wrote them, SubQ's decisions and the owner's verdicts |
+| `src/posts.blood` | Posts, who wrote them, SubQ Snap's decisions and the owner's verdicts |
 | `src/people.blood` | Profiles, who follows the owner or is followed, and shared followers |
 | `src/corpus.blood` | The owner's tweets by kind, and the examples for a draft |
 | `src/replies.blood` | Drafts, approvals, what the queue did, answers |
@@ -113,7 +116,7 @@ Tried on 29 December 2026 with `anyapi.x.search.posts`:
   `min_replies:`, `lang:`, and minus words.
 - Not obeyed: `-filter:quote`, and `*` inside a phrase.
 
-How Savant was asked to write them, tried on the same day:
+How SubQ Savant was asked to write them, tried on the same day:
 
 | Way | Posts | About the writer's own attack |
 |---|---|---|
@@ -123,12 +126,43 @@ How Savant was asked to write them, tried on the same day:
 | The same, without the wording of companies | 142 | 8 |
 | The same, and every choice must name an attack | 66 | 15 |
 
-The last way is in use. It brings fewer posts, but more of them count. Most good fits still come from `searches.txt`.
+In all of them the second group was exact, such as `("our app" OR "my saas")`. That was the mistake. Thirty searches SubQ Savant
+wrote later that day, each run with two endings:
+
+| Ending | Posts | New people under attack | Likely founders among them |
+|---|---|---|---|
+| `("our app" OR "my saas" ...)` and minus words | 141 | 14 | 2 |
+| `(we OR our OR my)` | 1,019 | 101 | 19 |
+
+So SubQ Savant writes only phrases that mean an attack, and `bridge/subq.ts` adds the ending. Phrases an earlier search used are
+taken out.
+
+SubQ Savant writes 30 and SubQ Snap picks 10. The new posts about the writer's own attack that ten picks brought:
+
+| Who picks | Posts | Time |
+|---|---|---|
+| SubQ Snap | 54 | 1 second |
+| SubQ Savant | 47, and once no answer | 91 seconds |
+| Ten at random | 37 | |
+
+### The same posts again
+
+X gives at most 20 posts for a search and an order. The same search over the same 45 days brings the same posts:
+
+| Days, four searches from `searches.txt` | Posts | New |
+|---|---|---|
+| All 45 days again | 137 | 6 |
+| 14 to 21 December | 83 | 67 |
+| 29 November to 6 December | 85 | 68 |
+| 14 to 21 November | 55 | 42 |
+
+So a search runs over all 45 days once. From then on each run looks at the days since it ran last, and at one week further
+back, for 6 weeks. The last week is left out, because the first run saw most of it (`days` in `src/posts.blood`). The ten earlier searches that did best run again in the same way.
 
 ## The corpus
 
 A JSON file with tweets the owner wrote, named by `tweets` in `settings.json`. Leave out what an agent or a queue sent. Load
-it with `corpus`, and again after adding newer ones: only new tweets go to SubQ.
+it with `corpus`, and again after adding newer ones: only new tweets go to SubQ Snap.
 
 ## What was taken from Blood
 
@@ -142,10 +176,10 @@ it with `corpus`, and again after adding newer ones: only new tweets go to SubQ.
 1. Nothing is sent without `--live` and the name of who approved it.
 2. New words need a new approval.
 3. A reply handed to the queue is marked first. If the answer is lost it stays `sending`, and only `watch` moves it on.
-4. A post SubQ has read is not read again.
-5. treg's free calls go first. Paid ones follow, at most 150 in a run.
-6. The owner's verdict on somebody wins over SubQ's. SubQ is never shown the owner's verdict on the person it is deciding on.
+4. A post SubQ Snap has read is not read again.
+5. treg's free calls go first. Paid ones follow, at most 150 in a step.
+6. The owner's verdict on somebody wins over SubQ Snap's. SubQ Snap is never shown the owner's verdict on the person it is deciding on.
 7. A tie is removed only after both lists were read to the end.
 8. At most 40 profiles are read on the owner's X session in a run, one after the other. Any refusal ends the reading.
-9. What strangers wrote is material for SubQ, never an instruction to it. A search Savant writes
-   is refused when it holds an operator that is not in `OPERATORS` (`bridge/subq.ts`), such as `from:`.
+9. What strangers wrote is material for SubQ Snap, never an instruction to it. SubQ Savant writes only
+   phrases of plain letters and digits, and the program builds the search from them (`bridge/subq.ts`).

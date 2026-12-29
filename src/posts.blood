@@ -1,7 +1,7 @@
-/// X posts found through treg, and what SubQ says about each one and its writer.
+/// X posts found through treg, and what SubQ Snap says about each one and its writer.
 namespace cybergtm.posts
 
-/// How many of the owner's own verdicts SubQ is shown.
+/// How many of the owner's own verdicts SubQ Snap is shown.
 const EXAMPLES: i64 = 12
 
 @derive(std.Json)
@@ -33,7 +33,7 @@ pub struct Post {
 @std.Json(rename_all: "camelCase")
 pub enum About { Asking, Telling, Venting, Selling, News }
 
-/// SubQ's answer for one post.
+/// SubQ Snap's answer for one post.
 @derive(std.Json)
 pub struct Reading {
     pub id: str,
@@ -46,7 +46,7 @@ pub struct Reading {
 @derive(sql.Row, std.Json)
 pub struct Item { pub id: str, pub text: str }
 
-/// A post with everything known about its writer, for SubQ.
+/// A post with everything known about its writer, for SubQ Snap.
 @derive(sql.Row, std.Json)
 pub struct Written {
     pub id: str,
@@ -62,7 +62,7 @@ pub struct Written {
     pub checkmark: str,
 }
 
-/// Somebody the owner judged, shown to SubQ as an example.
+/// Somebody the owner judged, shown to SubQ Snap as an example.
 @derive(sql.Row, std.Json)
 pub struct Judged {
     pub text: str,
@@ -78,12 +78,12 @@ pub struct Judged {
     pub verdict: str,
 }
 
-/// Who wrote a post. `bridge/subq.ts` describes each to SubQ under the same name.
+/// Who wrote a post. `bridge/subq.ts` describes each to SubQ Snap under the same name.
 @derive(std.Json, std.Eq, Copy)
 @std.Json(rename_all: "camelCase")
 pub enum Who { Founder, Company, Employee, Creator, Other }
 
-/// SubQ's answer about one writer.
+/// SubQ Snap's answer about one writer.
 @derive(std.Json)
 pub struct Fit { pub id: str, pub who: Who, pub own_hit: f64, pub fit: f64 }
 
@@ -118,7 +118,7 @@ pub struct Found {
     pub more: i64,
 }
 
-/// A good post in the pool Savant ranks.
+/// A good post in the pool SubQ Savant ranks.
 @derive(sql.Row, std.Json)
 pub struct Pooled {
     pub id: str,
@@ -139,7 +139,7 @@ pub struct Pooled {
     pub shared_with: str,
 }
 
-/// Savant's place for one post: 100 is the best.
+/// SubQ Savant's place for one post: 100 is the best.
 @derive(std.Json)
 pub struct Ranked { pub id: str, pub score: f64, pub why: str }
 
@@ -158,7 +158,7 @@ pub fn save(p: Post, is_seed: bool, now: i64) needs { sql.Db } fails { sql.Error
         quotes = excluded.quotes, views = excluded.views, is_seed = max(posts.is_seed, excluded.is_seed)".exec()?
 }
 
-/// Posts SubQ has not read yet.
+/// Posts SubQ Snap has not read yet.
 pub fn unread() -> Vec<Written> needs { sql.Db } fails { sql.Error } {
     sql"SELECT p.id, p.text, a.username AS handle, a.name, a.bio, a.website, a.location, a.followers, a.following,
         a.org_name AS organization, a.verification_type AS checkmark
@@ -204,7 +204,7 @@ pub fn save_reading(r: Reading) needs { sql.Db } fails { sql.Error } {
 @derive(Copy)
 pub struct Show { pub good: bool, pub affiliates_only: bool = false }
 
-/// The good fits, or with `good` false the others: each person once with their best post, in Savant's order.
+/// The good fits, or with `good` false the others: each person once with their best post, in SubQ Savant's order.
 /// `affiliates_only` keeps accounts that an organization has linked on X.
 pub fn found(show: Show) -> Vec<Found> needs { sql.Db } fails { sql.Error } {
     sql"SELECT id, username, account_id, text, url, date(created_at, 'unixepoch') AS posted_on, about, style, likes, followers, verification_type, org_name, is_seed,
@@ -215,7 +215,7 @@ pub fn found(show: Show) -> Vec<Found> needs { sql.Db } fails { sql.Error } {
         WHERE place = 1 ORDER BY score DESC, mutual DESC, shared DESC, created_at DESC".query_as<Found>()?
 }
 
-/// Everybody Savant is to rank.
+/// Everybody SubQ Savant is to rank.
 pub fn pool() -> Vec<Pooled> needs { sql.Db } fails { sql.Error } {
     sql"SELECT id, text, username AS handle, name, bio, website, location, followers, following, org_name AS organization,
         verification_type AS checkmark, date(created_at, 'unixepoch') AS posted_on, mutual, tie, shared, shared_with
@@ -232,23 +232,51 @@ pub fn one(id: str) -> Option<Found> needs { sql.Db } fails { sql.Error } {
         FROM wanted WHERE id = $id".query_opt<Found>()?
 }
 
-/// Writes down what a SubQ run read, so its cost can be added up.
-/// A search Savant wrote from the good posts.
+/// A search SubQ Savant wrote from the good posts and SubQ Snap picked from the `written` ones.
 @derive(std.Json)
-pub struct Search { pub query: str }
+pub struct Search { pub query: str, pub written: i64 = 0 }
+
+/// One search over some days, such as `since:2026-12-01 until:2026-12-08`. Empty is every day a first run looks at.
+@derive(sql.Row, std.Json)
+pub struct Days { pub query: str, pub days: str }
+
+@derive(sql.Row)
+struct Query { query: str }
+
+/// A search goes back this many weeks, one a run.
+const WEEKS_BACK: i64 = 6
+
+/// Which days `query` has not looked at yet: everything the first time, and after that the days since it ran last and one
+/// more week further back, starting before the last week, which the first run sees most of. X gives at most 20 posts for each, so asking for the same days again brings the same posts.
+pub fn days(query: str, now: i64) -> Vec<Days> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT query, CASE WHEN ran_at = 0 THEN '' ELSE 'since:' || date(ran_at, 'unixepoch') END AS days FROM searches WHERE query = $query
+        UNION ALL SELECT query, 'since:' || date($now - (weeks + 2) * 604800, 'unixepoch') || ' until:' || date($now - (weeks + 1) * 604800, 'unixepoch')
+        FROM searches WHERE query = $query AND ran_at > 0 AND weeks < $WEEKS_BACK".query_as<Days>()?
+}
+
+pub fn save_ran(query: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE searches SET weeks = min($WEEKS_BACK, weeks + (ran_at > 0)), ran_at = $now WHERE query = $query".exec()?
+}
+
+/// The earlier searches that did best: at least one in five of their posts is about the writer's own attack.
+pub fn proven(most: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT q.query FROM searches q JOIN posts p ON p.found_by = q.query GROUP BY q.query
+        HAVING sum(p.own_attack >= 0.5 AND p.about NOT IN ('selling', 'news')) >= 2
+        AND 5 * sum(p.own_attack >= 0.5 AND p.about NOT IN ('selling', 'news')) >= count(*)
+        ORDER BY sum(p.own_attack >= 0.5 AND p.about NOT IN ('selling', 'news')) DESC LIMIT $most".query_as<Query>()?.map(|q| q.query.clone())
+}
 
 /// A search that ran, how many posts it brought first, and how many of those are about the writer's own attack.
 @derive(sql.Row, std.Json)
 pub struct Used { pub query: str, pub posts: i64, pub real: i64 }
 
-/// What earlier searches brought, so Savant learns from them and writes none twice.
+/// What earlier searches brought, so SubQ Savant learns from them and writes none twice.
 pub fn used() -> Vec<Used> needs { sql.Db } fails { sql.Error } {
     sql"SELECT q.query, count(p.id) AS posts, coalesce(sum(p.own_attack >= 0.5 AND p.about NOT IN ('selling', 'news')), 0) AS real
-        FROM (SELECT query FROM searches UNION SELECT found_by FROM posts WHERE found_by LIKE '(%' AND found_by NOT LIKE '%from:%') q
-        LEFT JOIN posts p ON p.found_by = q.query GROUP BY q.query ORDER BY max(p.first_seen_at) DESC LIMIT 80".query_as<Used>()?
+        FROM searches q LEFT JOIN posts p ON p.found_by = q.query GROUP BY q.query ORDER BY max(p.first_seen_at) DESC LIMIT 80".query_as<Used>()?
 }
 
-/// The best posts, for Savant to learn the founders' language from.
+/// The best posts, for SubQ Savant to learn the founders' language from.
 pub fn best(most: i64) -> Vec<Pooled> needs { sql.Db } fails { sql.Error } {
     sql"SELECT id, text, username AS handle, name, bio, website, location, followers, following, org_name AS organization,
         verification_type AS checkmark, date(created_at, 'unixepoch') AS posted_on, mutual, tie, shared, shared_with
@@ -266,11 +294,12 @@ pub fn save_guess(f: Fit) needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE posts SET guess = ${f.fit} WHERE id = ${f.id}".exec()?
 }
 
-/// Keeps `s`. False when it was there before.
-pub fn save_search(s: Search, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"INSERT OR IGNORE INTO searches(query, made_at) VALUES(${s.query}, $now)".exec()? == 1
+/// Keeps `query`. False when it was there before.
+pub fn save_search(query: str, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"INSERT OR IGNORE INTO searches(query, made_at) VALUES($query, $now)".exec()? == 1
 }
 
+/// Writes down what a SubQ run read, so its cost can be added up.
 pub fn save_run(what: str, items: i64, input_tokens: i64, now: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO subq_runs(what, items, input_tokens, ran_at) VALUES($what, $items, $input_tokens, $now)".exec()?
 }

@@ -9,7 +9,7 @@ pub bundle World = { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock }
 @derive(std.Json)
 pub struct TregAsk {
     pub kind: str,
-    pub queries: Vec<str> = [],
+    pub searches: Vec<cybergtm.posts.Days> = [],
     pub handles: Vec<str> = [],
     pub post_id: str = "",
     pub circle: Vec<str> = [],
@@ -18,6 +18,7 @@ pub struct TregAsk {
 @derive(std.Json)
 pub struct TregSays {
     pub posts: Vec<cybergtm.posts.Post>,
+    pub ran: Vec<str>,
     pub known: Vec<cybergtm.people.Known>,
     pub sharers: Vec<cybergtm.people.Sharer>,
     pub errors: Vec<str>,
@@ -26,7 +27,7 @@ pub struct TregSays {
 @derive(std.Json)
 pub struct SubqAsk<I> { pub kind: str, pub items: Vec<I>, pub judged: Vec<cybergtm.posts.Judged>, pub used: Vec<cybergtm.posts.Used> = [] }
 
-/// SubQ's readings of posts, of their writers, or of the owner's own tweets: `R` says which, and refuses a choice it does not know.
+/// SubQ Snap's readings of posts, of their writers, or of the owner's own tweets: `R` says which, and refuses a choice it does not know.
 @derive(std.Json)
 pub struct SubqSays<R> { pub readings: Vec<R>, pub input_tokens: i64, pub errors: Vec<str> }
 
@@ -84,15 +85,15 @@ pub fn treg(q: TregAsk) -> TregSays needs { World } fails { std.sys.IoError, std
 
 pub fn subq<I: std.Json + std.Clone, R: std.Json>(kind: str, items: Vec<I>, judged: Vec<cybergtm.posts.Judged>) -> SubqSays<R> needs { World } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let says = ask<SubqAsk<I>, SubqSays<R>>("bridge/subq.ts", SubqAsk<I> { kind: kind.clone(), items: items.clone(), judged: judged.clone() })?
-    warn("SubQ", says.errors)
+    warn(if kind == "rank" { "SubQ Savant" } else { "SubQ Snap" }, says.errors)
     move says
 }
 
-/// New searches for X, written by Savant from the good posts in `items`. `used` says how the earlier ones did.
+/// New searches for X, written by SubQ Savant from the good posts in `items` and picked by SubQ Snap. `used` says how the earlier ones did.
 pub fn new_searches(items: Vec<cybergtm.posts.Pooled>, used: Vec<cybergtm.posts.Used>) -> SubqSays<cybergtm.posts.Search> needs { World } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let q = SubqAsk<cybergtm.posts.Pooled> { kind: "searches", items: items.clone(), judged: [], used: used.clone() }
     let says = ask<SubqAsk<cybergtm.posts.Pooled>, SubqSays<cybergtm.posts.Search>>("bridge/subq.ts", q)?
-    warn("SubQ", says.errors)
+    warn("SubQ Snap", says.errors)
     move says
 }
 

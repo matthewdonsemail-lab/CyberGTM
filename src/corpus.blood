@@ -1,9 +1,9 @@
-/// The tweets the owner wrote, sorted by SubQ, so a draft can be written next to real ones.
+/// The tweets the owner wrote, sorted by SubQ Snap, so a draft can be written next to real ones.
 namespace cybergtm.corpus
 
 const EXAMPLES: i64 = 6
 
-/// The kinds of tweet the owner writes. `bridge/subq.ts` describes each to SubQ under the same name.
+/// The kinds of tweet the owner writes. `bridge/subq.ts` describes each to SubQ Snap under the same name.
 @derive(std.Json, std.Eq, Copy)
 @std.Json(rename_all: "camelCase")
 pub enum Style { Reaction, Advice, Banter, Thanks, OwnResult, Pushback }
@@ -27,7 +27,7 @@ pub struct Reading { pub id: str, pub style: Style, pub confidence: f64, pub hel
 @derive(sql.Row)
 pub struct Example { pub text: str, pub style: str, pub likes: i64, pub views: i64 }
 
-/// The name a choice has in the database and in SubQ's answers.
+/// The name a choice has in the database and in SubQ Snap's answers.
 pub fn name_of<T: std.Json>(choice: T) -> str { std.json.encode(choice).replace("\"", "") }
 
 pub fn save(t: Saved) needs { sql.Db } fails { sql.Error } {
