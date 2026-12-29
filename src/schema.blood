@@ -1,0 +1,196 @@
+/// The database: one file, and every change to its tables in order.
+namespace cybergtm.schema
+
+pub const PATH: str = "data/cybergtm.db"
+
+const POSTS: str = """
+CREATE TABLE accounts(
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  name TEXT NOT NULL,
+  bio TEXT NOT NULL DEFAULT '',
+  website TEXT NOT NULL DEFAULT '',
+  location TEXT NOT NULL DEFAULT '',
+  followers INTEGER NOT NULL DEFAULT 0,
+  following INTEGER NOT NULL DEFAULT 0,
+  verified INTEGER NOT NULL DEFAULT 0,
+  verification_type TEXT NOT NULL DEFAULT '',
+  org_name TEXT NOT NULL DEFAULT '',
+  org_url TEXT NOT NULL DEFAULT '',
+  org_label TEXT NOT NULL DEFAULT '',
+  affiliates INTEGER NOT NULL DEFAULT 0,
+  profile_checked_at INTEGER
+);
+CREATE TABLE posts(
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  text TEXT NOT NULL,
+  url TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  likes INTEGER NOT NULL,
+  replies INTEGER NOT NULL,
+  reposts INTEGER NOT NULL,
+  quotes INTEGER NOT NULL,
+  views INTEGER NOT NULL,
+  is_seed INTEGER NOT NULL DEFAULT 0,
+  found_by TEXT NOT NULL DEFAULT '',
+  first_seen_at INTEGER NOT NULL
+);
+CREATE INDEX posts_account ON posts(account_id);
+CREATE INDEX posts_created ON posts(created_at);
+"""
+
+const WORKFLOW: str = """
+ALTER TABLE posts ADD COLUMN own_attack REAL;
+ALTER TABLE posts ADD COLUMN about TEXT;
+ALTER TABLE posts ADD COLUMN style TEXT;
+CREATE VIEW wanted AS
+  SELECT p.id, a.username, p.account_id, p.text, p.url, p.about, p.style, p.likes, p.created_at, p.is_seed,
+    a.followers, a.verification_type, a.org_name, a.org_label, a.profile_checked_at
+  FROM posts p JOIN accounts a ON a.id = p.account_id
+  WHERE a.verified = 1 AND (p.is_seed = 1 OR (p.own_attack >= 0.5 AND p.about NOT IN ('selling', 'news')));
+CREATE TABLE own_tweets(
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  url TEXT NOT NULL,
+  posted_on TEXT NOT NULL,
+  views INTEGER NOT NULL,
+  likes INTEGER NOT NULL,
+  score REAL NOT NULL,
+  style TEXT,
+  helps REAL
+);
+CREATE TABLE ties(
+  account_id TEXT PRIMARY KEY REFERENCES accounts(id),
+  follows_us INTEGER NOT NULL,
+  we_follow INTEGER NOT NULL,
+  followed_by TEXT NOT NULL DEFAULT '',
+  checked_at INTEGER NOT NULL
+);
+CREATE TABLE drafts(
+  post_id TEXT PRIMARY KEY REFERENCES posts(id),
+  text TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN
+    ('refused', 'ready', 'approved', 'sending', 'pending', 'sent', 'held', 'blocked', 'gone', 'failed', 'skipped')),
+  voice REAL NOT NULL,
+  voice_needed REAL NOT NULL,
+  note TEXT NOT NULL,
+  approved_by TEXT NOT NULL DEFAULT '',
+  sent_url TEXT NOT NULL DEFAULT '',
+  changed_at INTEGER NOT NULL
+);
+CREATE TABLE answers(
+  id TEXT PRIMARY KEY,
+  post_id TEXT NOT NULL REFERENCES posts(id),
+  handle TEXT NOT NULL,
+  text TEXT NOT NULL,
+  url TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE TABLE subq_runs(
+  id INTEGER PRIMARY KEY,
+  what TEXT NOT NULL,
+  items INTEGER NOT NULL,
+  input_tokens INTEGER NOT NULL,
+  ran_at INTEGER NOT NULL
+);
+"""
+
+/// `wanted` is every post that counts. Of the first 99 posts, none that scored 0.9 or more was about somebody else.
+/// The posts are read again because the questions changed.
+const SURER: str = """
+DROP VIEW wanted;
+CREATE VIEW wanted AS
+  SELECT p.id, a.username, p.account_id, p.text, p.url, p.about, p.style, p.likes, p.created_at, p.is_seed,
+    a.followers, a.verification_type, a.org_name, a.org_label, a.profile_checked_at
+  FROM posts p JOIN accounts a ON a.id = p.account_id
+  WHERE a.verified = 1 AND (p.is_seed = 1 OR (p.own_attack >= 0.9 AND p.about NOT IN ('selling', 'news')));
+UPDATE posts SET own_attack = NULL;
+"""
+
+/// `wanted` is now everybody worth a second look: a post that says its writer is attacked, by a verified account or one of
+/// the owner's mutual followers. `good` is the owner's own verdict where he gave one, and otherwise SubQ's, from the whole profile.
+/// Every post is read again, because SubQ now sees who wrote it.
+const PEOPLE: str = """
+ALTER TABLE accounts ADD COLUMN judged TEXT CHECK(judged IN ('good', 'bad'));
+ALTER TABLE accounts ADD COLUMN judged_at INTEGER;
+ALTER TABLE posts ADD COLUMN who TEXT;
+ALTER TABLE posts ADD COLUMN own_hit REAL;
+ALTER TABLE posts ADD COLUMN fit REAL;
+DROP VIEW wanted;
+CREATE VIEW wanted AS
+  SELECT p.id, p.account_id, p.text, p.url, p.about, p.style, p.likes, p.created_at, p.is_seed, p.who, p.fit,
+    a.username, a.name, a.bio, a.website, a.location, a.followers, a.following, a.verification_type, a.org_name, a.org_label,
+    a.profile_checked_at, a.judged, a.judged_at,
+    coalesce(t.follows_us = 1 AND t.we_follow = 1, 0) AS mutual,
+    CASE WHEN a.judged IS NOT NULL THEN a.judged = 'good' ELSE coalesce(p.fit >= 0.5 AND p.own_hit >= 0.5, 0) END AS good
+  FROM posts p JOIN accounts a ON a.id = p.account_id LEFT JOIN ties t ON t.account_id = a.id
+  WHERE (a.verified = 1 OR (t.follows_us = 1 AND t.we_follow = 1))
+    AND (p.is_seed = 1 OR (p.own_attack >= 0.5 AND p.about NOT IN ('selling', 'news')));
+UPDATE posts SET own_attack = NULL;
+UPDATE ties SET checked_at = 0;
+"""
+
+/// Who in the owner's circle follows somebody, and Savant's place for each post. Profiles are read again, now through log.
+const RANKED: str = """
+CREATE TABLE shared_followers(
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  follower_id TEXT NOT NULL REFERENCES accounts(id),
+  PRIMARY KEY(account_id, follower_id)
+) WITHOUT ROWID;
+ALTER TABLE accounts ADD COLUMN shared_checked_at INTEGER;
+ALTER TABLE posts ADD COLUMN score REAL;
+ALTER TABLE posts ADD COLUMN why TEXT NOT NULL DEFAULT '';
+DROP VIEW wanted;
+CREATE VIEW wanted AS
+  SELECT p.id, p.account_id, p.text, p.url, p.about, p.style, p.likes, p.created_at, p.is_seed, p.who, p.fit, p.own_attack, p.score, p.why,
+    a.username, a.name, a.bio, a.website, a.location, a.followers, a.following, a.verification_type, a.org_name, a.org_label,
+    a.profile_checked_at, a.shared_checked_at, a.judged, a.judged_at,
+    coalesce(t.follows_us = 1 AND t.we_follow = 1, 0) AS mutual,
+    (SELECT count(*) FROM shared_followers s WHERE s.account_id = a.id) AS shared,
+    (SELECT coalesce(group_concat('@' || username, ' '), '') FROM (SELECT f.username FROM shared_followers s JOIN accounts f ON f.id = s.follower_id
+      WHERE s.account_id = a.id ORDER BY f.followers DESC LIMIT 5)) AS shared_with,
+    CASE WHEN a.judged IS NOT NULL THEN a.judged = 'good' ELSE coalesce(p.fit >= 0.5 AND p.own_hit >= 0.5, 0) END AS good
+  FROM posts p JOIN accounts a ON a.id = p.account_id LEFT JOIN ties t ON t.account_id = a.id
+  WHERE (a.verified = 1 OR (t.follows_us = 1 AND t.we_follow = 1))
+    AND (p.is_seed = 1 OR (p.own_attack >= 0.5 AND p.about NOT IN ('selling', 'news')));
+UPDATE accounts SET profile_checked_at = NULL;
+UPDATE posts SET fit = NULL;
+"""
+
+/// How somebody is tied to the owner, and the searches Savant wrote from the good posts.
+const SEARCHED: str = """
+CREATE TABLE searches(query TEXT PRIMARY KEY, made_at INTEGER NOT NULL) WITHOUT ROWID;
+DROP VIEW wanted;
+CREATE VIEW wanted AS
+  SELECT p.id, p.account_id, p.text, p.url, p.about, p.style, p.likes, p.created_at, p.is_seed, p.who, p.fit, p.own_attack, p.score, p.why,
+    a.username, a.name, a.bio, a.website, a.location, a.followers, a.following, a.verification_type, a.org_name, a.org_label,
+    a.profile_checked_at, a.shared_checked_at, a.judged, a.judged_at,
+    coalesce(t.follows_us = 1 AND t.we_follow = 1, 0) AS mutual,
+    CASE WHEN t.follows_us = 1 AND t.we_follow = 1 THEN 'mutual' WHEN t.follows_us = 1 THEN 'follows the owner'
+      WHEN t.we_follow = 1 THEN 'the owner follows' ELSE 'new' END AS tie,
+    (SELECT count(*) FROM shared_followers s WHERE s.account_id = a.id) AS shared,
+    (SELECT coalesce(group_concat('@' || username, ' '), '') FROM (SELECT f.username FROM shared_followers s JOIN accounts f ON f.id = s.follower_id
+      WHERE s.account_id = a.id ORDER BY f.followers DESC LIMIT 5)) AS shared_with,
+    CASE WHEN a.judged IS NOT NULL THEN a.judged = 'good' ELSE coalesce(p.fit >= 0.5 AND p.own_hit >= 0.5, 0) END AS good
+  FROM posts p JOIN accounts a ON a.id = p.account_id LEFT JOIN ties t ON t.account_id = a.id
+  WHERE (a.verified = 1 OR t.follows_us = 1 OR t.we_follow = 1)
+    AND (p.is_seed = 1 OR (p.own_attack >= 0.5 AND p.about NOT IN ('selling', 'news')));
+"""
+
+/// How good a fit somebody looks before their profile is read, so the likeliest are read first.
+const GUESSED: str = "ALTER TABLE posts ADD COLUMN guess REAL;"
+
+pub fn migrate() needs { sql.Db } fails { sql.Error } {
+    let steps: Vec<sql.Migration> = [
+        sql.Migration { version: 1, name: "accounts_and_posts", up: POSTS },
+        sql.Migration { version: 2, name: "sorting_replies_and_ties", up: WORKFLOW },
+        sql.Migration { version: 3, name: "surer_posts", up: SURER },
+        sql.Migration { version: 4, name: "good_and_bad_fits", up: PEOPLE },
+        sql.Migration { version: 5, name: "shared_followers_and_ranks", up: RANKED },
+        sql.Migration { version: 6, name: "ties_and_searches", up: SEARCHED },
+        sql.Migration { version: 7, name: "guesses", up: GUESSED },
+    ]
+    let _ = sql.migrate(steps)?
+}

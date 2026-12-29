@@ -1,0 +1,257 @@
+/// The rules the workflow rests on, against a database in memory.
+namespace cybergtm.workflow_tests
+
+fn post(id: str, who: str, verified: bool) -> cybergtm.posts.Post {
+    cybergtm.posts.Post {
+        id: id.clone(), text: "Our site is under attack", created_at: 1000, likes: 1, replies: 0, reposts: 0, quotes: 0, views: 0,
+        account: cybergtm.posts.Author { id: "id-$who", username: who.clone(), name: who.clone(), followers: 5, verified, verification_type: "" },
+        query: "q",
+    }
+}
+
+fn reading(id: str, own_attack: f64, about: cybergtm.posts.About) -> cybergtm.posts.Reading {
+    cybergtm.posts.Reading { id: id.clone(), style: .Advice, confidence: 0.9, own_attack, about }
+}
+
+fn profile(who: str) -> cybergtm.people.Profile {
+    cybergtm.people.Profile { handle: who.clone(), found: true, name: who.clone(), bio: "Founder", website: "", location: "", followers: 5, following: 1 }
+}
+
+fn fit(id: str, sure: f64) -> cybergtm.posts.Fit { cybergtm.posts.Fit { id: id.clone(), who: .Founder, own_hit: sure, fit: sure } }
+
+priv fn known(who: str, follows_us: bool, we_follow: bool) -> cybergtm.people.Known {
+    cybergtm.people.Known { id: "id-$who", username: who.clone(), name: who.clone(), bio: "Founder", location: "", followers: 5, following: 1, follows_us, we_follow }
+}
+
+fn passed() -> cybergtm.replies.Voice { cybergtm.replies.Voice { score: 0.8, needed: 0.7, pass: true } }
+
+fn queued(id: str, status: str, sent_url: str) -> cybergtm.replies.QueueItem {
+    cybergtm.replies.QueueItem { tweet_url: "https://x.com/ada/status/$id", status: status.clone(), sent_id: "9", sent_url: sent_url.clone(), result: "" }
+}
+
+fn status(id: str) -> str needs { sql.Db } fails { sql.Error } {
+    for d in cybergtm.replies.all()? {
+        if d.post_id == id { return d.status.clone() }
+    }
+    "none"
+}
+
+test "only an attack on the writer by a verified or mutual account is looked at, and SubQ decides who is good" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        for id in ["own", "news", "advert", "unsure"] { cybergtm.posts.save(post(id, "ada", true), false, 10)? }
+        for who in ["bob", "cleo"] { cybergtm.posts.save(post(who, who, false), false, 10)? }
+        cybergtm.people.save_circle([known("cleo", true, true)], 11)?
+        cybergtm.posts.save_reading(reading("own", 0.9, .Telling))?
+        cybergtm.posts.save_reading(reading("news", 0.9, .News))?
+        cybergtm.posts.save_reading(reading("advert", 0.9, .Selling))?
+        cybergtm.posts.save_reading(reading("unsure", 0.3, .Venting))?
+        cybergtm.posts.save_reading(reading("bob", 0.9, .Telling))?
+        cybergtm.posts.save_reading(reading("cleo", 0.9, .Telling))?
+        assert cybergtm.posts.found(cybergtm.posts.Show { good: true, affiliates_only: false })?.is_empty()
+        assert cybergtm.posts.found(cybergtm.posts.Show { good: false, affiliates_only: false })?.len() == 2
+        assert cybergtm.posts.undecided()?.is_empty()
+        for who in ["ada", "cleo"] { cybergtm.people.save_profile(profile(who), 12)? }
+        assert cybergtm.posts.undecided()?.len() == 2
+        cybergtm.posts.save_fit(fit("own", 0.9))?
+        cybergtm.posts.save_fit(fit("cleo", 0.8))?
+        let rows = cybergtm.posts.found(cybergtm.posts.Show { good: true, affiliates_only: false })?
+        assert rows.len() == 2
+        assert rows[0].id == "cleo" && rows[0].mutual
+        assert rows[1].id == "own" && !rows[1].mutual
+    }
+}
+
+test "the owner's verdict wins over SubQ's, becomes an example, and has the others decided again" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        for who in ["ada", "bob"] {
+            cybergtm.posts.save(post(who, who, true), false, 10)?
+            cybergtm.posts.save_reading(reading(who, 0.9, .Telling))?
+            cybergtm.people.save_profile(profile(who), 11)?
+            cybergtm.posts.save_fit(fit(who, 0.9))?
+        }
+        assert !cybergtm.posts.judge("nobody", "bad", 12)?
+        assert cybergtm.posts.judge("Ada", "bad", 12)?
+        assert cybergtm.posts.undecided()?.len() == 2
+        cybergtm.posts.save_fit(fit("ada", 0.9))?
+        cybergtm.posts.save_fit(fit("bob", 0.9))?
+        let good = cybergtm.posts.found(cybergtm.posts.Show { good: true, affiliates_only: false })?
+        assert good.len() == 1 && good[0].username == "bob"
+        let examples = cybergtm.posts.judged()?
+        assert examples.len() == 1 && examples[0].handle == "ada" && examples[0].verdict == "bad"
+    }
+}
+
+test "a post seen again keeps its reading, its seed mark and its newest numbers" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        cybergtm.posts.save(post("1", "ada", true), true, 10)?
+        cybergtm.posts.save_reading(reading("1", 0.9, .Asking))?
+        let again = post("1", "ada", true)
+        again.likes = 9
+        cybergtm.posts.save(again, false, 20)?
+        let rows = cybergtm.posts.found(cybergtm.posts.Show { good: false, affiliates_only: false })?
+        assert rows.len() == 1
+        assert rows[0].likes == 9
+        assert rows[0].is_seed
+        assert cybergtm.posts.unread()?.is_empty()
+    }
+}
+
+test "a profile is read once, also when nobody has the handle any more" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        for who in ["ada", "gone"] { cybergtm.posts.save(post(who, who, true), true, 10)? }
+        assert cybergtm.people.without_profile(1)?.len() == 1
+        assert cybergtm.people.without_profile(9)?.len() == 2
+        cybergtm.people.save_profile(profile("Ada"), 11)?
+        let gone = profile("gone")
+        gone.found = false
+        gone.bio = "nothing"
+        cybergtm.people.save_profile(gone, 11)?
+        assert cybergtm.people.without_profile(9)?.is_empty()
+        let rows = cybergtm.posts.found(cybergtm.posts.Show { good: false })?
+        for r in rows { assert (r.bio == "Founder") == (r.username == "ada") }
+    }
+}
+
+test "shared followers come only from the owner's circle, and Savant's order wins, one post for each person" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        cybergtm.people.save_circle([known("fan", true, false), known("pal", true, true)], 9)?
+        cybergtm.posts.save(post("a1", "ada", true), false, 10)?
+        cybergtm.posts.save(post("a2", "ada", true), false, 10)?
+        cybergtm.posts.save(post("b1", "bob", true), false, 10)?
+        for id in ["a1", "a2", "b1"] {
+            cybergtm.posts.save_reading(reading(id, 0.9, .Telling))?
+            cybergtm.posts.save_fit(fit(id, 0.9))?
+        }
+        assert cybergtm.people.without_shared(5, 9)?.len() == 2
+        assert cybergtm.people.circle_ids()?.len() == 2
+        cybergtm.people.save_shared(cybergtm.people.Sharer { handle: "Ada", read: 100, known: ["id-fan", "id-pal"] }, 20)?
+        cybergtm.people.save_shared(cybergtm.people.Sharer { handle: "ada", read: 100, known: ["id-pal"] }, 21)?
+        assert cybergtm.people.without_shared(5, 9)?.len() == 1
+        let pool = cybergtm.posts.pool()?
+        assert pool.len() == 3
+        for one in pool { assert one.shared == (if one.handle == "ada" { 1 } else { 0 }) }
+        cybergtm.posts.save_rank(cybergtm.posts.Ranked { id: "a1", score: 40.0, why: "older" })?
+        cybergtm.posts.save_rank(cybergtm.posts.Ranked { id: "a2", score: 60.0, why: "newer" })?
+        cybergtm.posts.save_rank(cybergtm.posts.Ranked { id: "b1", score: 90.0, why: "best" })?
+        let rows = cybergtm.posts.found(cybergtm.posts.Show { good: true })?
+        assert rows.len() == 2
+        assert rows[0].id == "b1" && rows[0].shared == 0
+        assert rows[1].id == "a2" && rows[1].more == 1 && rows[1].shared_with == "@pal"
+    }
+}
+
+test "everybody is new, a mutual, a follower or followed, and a search is kept once" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        cybergtm.people.save_circle([known("pal", true, true), known("fan", true, false), known("idol", false, true)], 9)?
+        for who in ["pal", "fan", "idol", "zoe", "stranger"] {
+            cybergtm.posts.save(post(who, who, who == "zoe"), false, 10)?
+            cybergtm.posts.save_reading(reading(who, 0.9, .Telling))?
+            cybergtm.posts.save_fit(fit(who, 0.9))?
+        }
+        let rows = cybergtm.posts.found(cybergtm.posts.Show { good: true })?
+        assert rows.len() == 4
+        for r in rows {
+            let want = if r.username == "pal" { "mutual" } else if r.username == "fan" { "follows the owner" } else if r.username == "idol" { "the owner follows" } else { "new" }
+            assert r.tie == want
+        }
+        let one = cybergtm.posts.Search { query: "(\"our app\" OR \"our site\") (ddos)" }
+        assert cybergtm.posts.save_search(one, 11)?
+        assert !cybergtm.posts.save_search(one, 12)?
+        let found = post("p9", "ada", true)
+        found.query = one.query.clone()
+        cybergtm.posts.save(found, false, 13)?
+        cybergtm.posts.save_reading(reading("p9", 0.9, .Telling))?
+        let used = cybergtm.posts.used()?
+        assert used.len() == 1 && used[0].posts == 1 && used[0].real == 1
+        assert cybergtm.posts.best(2)?.len() == 2
+        for who in ["p9", "zoe"] { cybergtm.posts.save_guess(fit(who, if who == "p9" { 0.9 } else { 0.2 }))? }
+        assert cybergtm.people.without_profile(1)?[0] == "ada"
+    }
+}
+
+test "a reply is sent only after its checks and an approval, and new words need a new approval" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        cybergtm.posts.save(post("1", "ada", true), true, 10)?
+        cybergtm.replies.save("1", "hello, there", passed(), "styleFailed: comma", 11)?
+        assert !cybergtm.replies.approve("1", "the owner", 12)?
+        cybergtm.replies.save("1", "hello", cybergtm.replies.Voice { score: 0.2, needed: 0.7, pass: false }, "", 12)?
+        assert !cybergtm.replies.approve("1", "the owner", 12)?
+        cybergtm.replies.save("1", "hello lad", passed(), "", 13)?
+        assert cybergtm.replies.approve("1", "the owner", 14)?
+        assert cybergtm.replies.approved("the owner")?.len() == 1
+        assert cybergtm.replies.approved("someone else")?.is_empty()
+        cybergtm.replies.save("1", "hello king", passed(), "", 15)?
+        assert cybergtm.replies.approved("the owner")?.is_empty()
+    }
+}
+
+test "a reply handed over is never handed over again, and follows what the queue says" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        cybergtm.posts.save(post("1", "ada", true), true, 10)?
+        cybergtm.posts.save(post("2", "ada", true), true, 10)?
+        for id in ["1", "2"] { cybergtm.replies.save(id, "hello lad", passed(), "", 11)? }
+        assert cybergtm.replies.approve("1", "the owner", 12)?
+        cybergtm.replies.mark("the owner", "approved", "sending", 13)?
+        assert cybergtm.replies.approved("the owner")?.is_empty()
+        assert !cybergtm.replies.is_open("1")?
+        cybergtm.replies.follow_up(queued("1", "sent", "https://x.com/your_handle/status/9"), 14)?
+        cybergtm.replies.follow_up(queued("2", "sent", "https://x.com/your_handle/status/8"), 14)?
+        assert status("1")? == "sent"
+        assert status("2")? == "ready"
+        assert cybergtm.replies.sent_urls()?.len() == 1
+        let answer = cybergtm.replies.Answer { id: "7", handle: "ada", text: "cheers", at: "2026-12-29", url: "u", to_url: "https://x.com/your_handle/status/9" }
+        cybergtm.replies.save_answer(answer)?
+        cybergtm.replies.save_answer(answer)?
+        assert cybergtm.replies.answers()?.len() == 1
+    }
+}
+
+test "replies log refused outright wait for the next try, and the ones its queue took do not" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        for id in ["1", "2"] {
+            cybergtm.posts.save(post(id, "ada", true), true, 10)?
+            cybergtm.replies.save(id, "hello lad", passed(), "", 11)?
+            assert cybergtm.replies.approve(id, "the owner", 12)?
+        }
+        cybergtm.replies.mark("the owner", "approved", "sending", 13)?
+        cybergtm.replies.follow_up(queued("1", "pending", ""), 14)?
+        cybergtm.replies.mark("the owner", "sending", "approved", 15)?
+        assert status("1")? == "pending"
+        assert status("2")? == "approved"
+        assert cybergtm.replies.approved("the owner")?.len() == 1
+    }
+}
+
+test "somebody the owner follows already is not followed again, and whoever left the lists has no tie" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        cybergtm.posts.save(post("1", "ada", true), true, 10)?
+        assert cybergtm.people.to_follow("nobody")? is .None
+        assert cybergtm.people.to_follow("Ada")? is .Some(id) && id == "id-ada"
+        cybergtm.people.save_follow("id-ada", "the owner")?
+        assert cybergtm.people.to_follow("ada")? is .None
+        assert cybergtm.people.circle_read_at()? == 0
+        cybergtm.people.save_circle([known("ada", true, true), known("bob", false, true)], 20)?
+        assert cybergtm.people.followed_back()?.len() == 1
+        assert cybergtm.people.mutuals()?.len() == 1
+        cybergtm.people.save_circle([known("bob", true, true)], 30)?
+        assert cybergtm.people.followed_back()?.is_empty()
+        assert cybergtm.people.mutuals()?[0] == "bob"
+    }
+}
+
+test "SubQ's answer is refused when it names a choice we do not know" {
+    let good = r#"{"id":"1","style":"ownResult","confidence":1.0,"own_attack":0.5,"about":"telling"}"#
+    assert cybergtm.corpus.name_of(std.json.decode<cybergtm.posts.Reading>(good)?.style) == "ownResult"
+    let bad = r#"{"id":"1","style":"poetry","confidence":1.0,"own_attack":0.5,"about":"telling"}"#
+    assert (try std.json.decode<cybergtm.posts.Reading>(bad)) is .Err(_)
+}

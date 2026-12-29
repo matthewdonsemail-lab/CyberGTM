@@ -1,0 +1,280 @@
+/// X posts found through treg, and what SubQ says about each one and its writer.
+namespace cybergtm.posts
+
+/// How many of the owner's own verdicts SubQ is shown.
+const EXAMPLES: i64 = 12
+
+@derive(std.Json)
+pub struct Author {
+    pub id: str,
+    pub username: str,
+    pub name: str,
+    pub followers: i64,
+    pub verified: bool,
+    pub verification_type: str,
+}
+
+@derive(std.Json)
+pub struct Post {
+    pub id: str,
+    pub text: str,
+    pub created_at: i64,
+    pub likes: i64,
+    pub replies: i64,
+    pub reposts: i64,
+    pub quotes: i64,
+    pub views: i64,
+    pub account: Author,
+    pub query: str,
+}
+
+/// What a writer is doing in a post. `bridge/subq.ts` asks with the same names.
+@derive(std.Json, std.Eq, Copy)
+@std.Json(rename_all: "camelCase")
+pub enum About { Asking, Telling, Venting, Selling, News }
+
+/// SubQ's answer for one post.
+@derive(std.Json)
+pub struct Reading {
+    pub id: str,
+    pub style: cybergtm.corpus.Style,
+    pub confidence: f64,
+    pub own_attack: f64,
+    pub about: About,
+}
+
+@derive(sql.Row, std.Json)
+pub struct Item { pub id: str, pub text: str }
+
+/// A post with everything known about its writer, for SubQ.
+@derive(sql.Row, std.Json)
+pub struct Written {
+    pub id: str,
+    pub text: str,
+    pub handle: str,
+    pub name: str,
+    pub bio: str,
+    pub website: str,
+    pub location: str,
+    pub followers: i64,
+    pub following: i64,
+    pub organization: str,
+    pub checkmark: str,
+}
+
+/// Somebody the owner judged himself, shown to SubQ as an example.
+@derive(sql.Row, std.Json)
+pub struct Judged {
+    pub text: str,
+    pub handle: str,
+    pub name: str,
+    pub bio: str,
+    pub website: str,
+    pub location: str,
+    pub followers: i64,
+    pub following: i64,
+    pub organization: str,
+    pub checkmark: str,
+    pub verdict: str,
+}
+
+/// Who wrote a post. `bridge/subq.ts` describes each to SubQ under the same name.
+@derive(std.Json, std.Eq, Copy)
+@std.Json(rename_all: "camelCase")
+pub enum Who { Founder, Company, Employee, Creator, Other }
+
+/// SubQ's answer about one writer.
+@derive(std.Json)
+pub struct Fit { pub id: str, pub who: Who, pub own_hit: f64, pub fit: f64 }
+
+@derive(sql.Row)
+pub struct Found {
+    pub id: str,
+    pub username: str,
+    pub account_id: str,
+    pub text: str,
+    pub url: str,
+    pub posted_on: str,
+    pub about: Option<str>,
+    pub style: Option<str>,
+    pub likes: i64,
+    pub followers: i64,
+    pub verification_type: str,
+    pub org_name: str,
+    pub is_seed: bool,
+    pub name: str,
+    pub bio: str,
+    pub website: str,
+    pub who: Option<str>,
+    pub fit: Option<f64>,
+    pub judged: Option<str>,
+    pub mutual: bool,
+    pub tie: str,
+    pub good: bool,
+    pub shared: i64,
+    pub shared_with: str,
+    pub score: Option<f64>,
+    pub why: str,
+    pub more: i64,
+}
+
+/// A good post in the pool Savant ranks.
+@derive(sql.Row, std.Json)
+pub struct Pooled {
+    pub id: str,
+    pub text: str,
+    pub handle: str,
+    pub name: str,
+    pub bio: str,
+    pub website: str,
+    pub location: str,
+    pub followers: i64,
+    pub following: i64,
+    pub organization: str,
+    pub checkmark: str,
+    pub posted_on: str,
+    pub mutual: bool,
+    pub tie: str,
+    pub shared: i64,
+    pub shared_with: str,
+}
+
+/// Savant's place for one post: 100 is the best.
+@derive(std.Json)
+pub struct Ranked { pub id: str, pub score: f64, pub why: str }
+
+/// Keeps `p` and its account, and refreshes the numbers of one already kept.
+pub fn save(p: Post, is_seed: bool, now: i64) needs { sql.Db } fails { sql.Error } {
+    let a = p.account
+    let verified = a.verified || !a.verification_type.is_empty()
+    let _ = sql"INSERT INTO accounts(id, username, name, followers, verified, verification_type)
+        VALUES(${a.id}, ${a.username}, ${a.name}, ${a.followers}, $verified, ${a.verification_type})
+        ON CONFLICT(id) DO UPDATE SET username = excluded.username, name = excluded.name,
+        followers = excluded.followers, verified = excluded.verified".exec()?
+    let url = "https://x.com/${a.username}/status/${p.id}"
+    let _ = sql"INSERT INTO posts(id, account_id, text, url, created_at, likes, replies, reposts, quotes, views, is_seed, found_by, first_seen_at)
+        VALUES(${p.id}, ${a.id}, ${p.text}, $url, ${p.created_at}, ${p.likes}, ${p.replies}, ${p.reposts}, ${p.quotes}, ${p.views}, $is_seed, ${p.query}, $now)
+        ON CONFLICT(id) DO UPDATE SET likes = excluded.likes, replies = excluded.replies, reposts = excluded.reposts,
+        quotes = excluded.quotes, views = excluded.views, is_seed = max(posts.is_seed, excluded.is_seed)".exec()?
+}
+
+/// Posts SubQ has not read yet.
+pub fn unread() -> Vec<Written> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT p.id, p.text, a.username AS handle, a.name, a.bio, a.website, a.location, a.followers, a.following,
+        a.org_name AS organization, a.verification_type AS checkmark
+        FROM posts p JOIN accounts a ON a.id = p.account_id WHERE p.own_attack IS NULL ORDER BY p.created_at DESC".query_as<Written>()?
+}
+
+/// Posts that count, by people whose profile was read and whose fit was not decided.
+pub fn undecided() -> Vec<Written> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, text, username AS handle, name, bio, website, location, followers, following,
+        org_name AS organization, verification_type AS checkmark
+        FROM wanted WHERE fit IS NULL AND profile_checked_at IS NOT NULL ORDER BY created_at DESC".query_as<Written>()?
+}
+
+pub fn save_fit(f: Fit) needs { sql.Db } fails { sql.Error } {
+    let who = cybergtm.corpus.name_of(f.who)
+    let _ = sql"UPDATE posts SET who = $who, own_hit = ${f.own_hit}, fit = ${f.fit} WHERE id = ${f.id}".exec()?
+}
+
+/// The people the owner judged last, each with their newest post that counts.
+pub fn judged() -> Vec<Judged> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT text, username AS handle, name, bio, website, location, followers, following,
+        org_name AS organization, verification_type AS checkmark, judged AS verdict
+        FROM wanted w WHERE judged IS NOT NULL
+        AND id = (SELECT id FROM wanted n WHERE n.account_id = w.account_id ORDER BY n.is_seed DESC, n.created_at DESC LIMIT 1)
+        ORDER BY judged_at DESC LIMIT $EXAMPLES".query_as<Judged>()?
+}
+
+/// Keeps the owner's own verdict on somebody, and has everybody else decided again with it. False when nobody has that handle.
+pub fn judge(handle: str, verdict: str, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT count(*) FROM accounts WHERE lower(username) = lower($handle)".scalar<i64>()? == 0 { return false }
+    let _ = sql"UPDATE accounts SET judged = $verdict, judged_at = $now WHERE lower(username) = lower($handle)".exec()?
+    let _ = sql"UPDATE posts SET fit = NULL".exec()?
+    true
+}
+
+pub fn save_reading(r: Reading) needs { sql.Db } fails { sql.Error } {
+    let about = cybergtm.corpus.name_of(r.about)
+    let style = cybergtm.corpus.name_of(r.style)
+    let _ = sql"UPDATE posts SET own_attack = ${r.own_attack}, about = $about, style = $style WHERE id = ${r.id}".exec()?
+}
+
+/// Which posts to list.
+@derive(Copy)
+pub struct Show { pub good: bool, pub affiliates_only: bool = false }
+
+/// The good fits, or with `good` false the others: each person once with their best post, in Savant's order.
+/// `affiliates_only` keeps accounts that an organization has linked on X.
+pub fn found(show: Show) -> Vec<Found> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, username, account_id, text, url, date(created_at, 'unixepoch') AS posted_on, about, style, likes, followers, verification_type, org_name, is_seed,
+        name, bio, website, who, fit, judged, mutual, tie, good, shared, shared_with, score, why, posts_kept - 1 AS more
+        FROM (SELECT *, count(*) OVER (PARTITION BY account_id) AS posts_kept,
+            row_number() OVER (PARTITION BY account_id ORDER BY score DESC, created_at DESC) AS place
+            FROM wanted WHERE good = ${show.good} AND (${show.affiliates_only} = 0 OR org_label = 'BusinessLabel'))
+        WHERE place = 1 ORDER BY score DESC, mutual DESC, shared DESC, created_at DESC".query_as<Found>()?
+}
+
+/// Everybody Savant is to rank.
+pub fn pool() -> Vec<Pooled> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, text, username AS handle, name, bio, website, location, followers, following, org_name AS organization,
+        verification_type AS checkmark, date(created_at, 'unixepoch') AS posted_on, mutual, tie, shared, shared_with
+        FROM wanted WHERE good = 1 ORDER BY created_at DESC".query_as<Pooled>()?
+}
+
+pub fn save_rank(k: Ranked) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE posts SET score = ${k.score}, why = ${k.why} WHERE id = ${k.id}".exec()?
+}
+
+pub fn one(id: str) -> Option<Found> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, username, account_id, text, url, date(created_at, 'unixepoch') AS posted_on, about, style, likes, followers, verification_type, org_name, is_seed,
+        name, bio, website, who, fit, judged, mutual, tie, good, shared, shared_with, score, why, 0 AS more
+        FROM wanted WHERE id = $id".query_opt<Found>()?
+}
+
+/// Writes down what a SubQ run read, so its cost can be added up.
+/// A search Savant wrote from the good posts.
+@derive(std.Json)
+pub struct Search { pub query: str }
+
+/// A search that ran, how many posts it brought first, and how many of those are about the writer's own attack.
+@derive(sql.Row, std.Json)
+pub struct Used { pub query: str, pub posts: i64, pub real: i64 }
+
+/// What earlier searches brought, so Savant learns from them and writes none twice.
+pub fn used() -> Vec<Used> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT q.query, count(p.id) AS posts, coalesce(sum(p.own_attack >= 0.5 AND p.about NOT IN ('selling', 'news')), 0) AS real
+        FROM (SELECT query FROM searches UNION SELECT found_by FROM posts WHERE found_by LIKE '(%' AND found_by NOT LIKE '%from:%') q
+        LEFT JOIN posts p ON p.found_by = q.query GROUP BY q.query ORDER BY max(p.first_seen_at) DESC LIMIT 80".query_as<Used>()?
+}
+
+/// The best posts, for Savant to learn the founders' language from.
+pub fn best(most: i64) -> Vec<Pooled> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, text, username AS handle, name, bio, website, location, followers, following, org_name AS organization,
+        verification_type AS checkmark, date(created_at, 'unixepoch') AS posted_on, mutual, tie, shared, shared_with
+        FROM wanted WHERE good = 1 ORDER BY coalesce(score, 100 * fit) DESC LIMIT $most".query_as<Pooled>()?
+}
+
+/// Posts that count by somebody whose profile is not read yet, and nobody has guessed about.
+pub fn unguessed() -> Vec<Written> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT w.id, w.text, w.username AS handle, w.name, w.bio, w.website, w.location, w.followers, w.following,
+        w.org_name AS organization, w.verification_type AS checkmark
+        FROM wanted w JOIN posts p ON p.id = w.id WHERE w.profile_checked_at IS NULL AND p.guess IS NULL".query_as<Written>()?
+}
+
+pub fn save_guess(f: Fit) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE posts SET guess = ${f.fit} WHERE id = ${f.id}".exec()?
+}
+
+/// Keeps `s`. False when it was there before.
+pub fn save_search(s: Search, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"INSERT OR IGNORE INTO searches(query, made_at) VALUES(${s.query}, $now)".exec()? == 1
+}
+
+pub fn save_run(what: str, items: i64, input_tokens: i64, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO subq_runs(what, items, input_tokens, ran_at) VALUES($what, $items, $input_tokens, $now)".exec()?
+}
+
+pub fn has(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM posts WHERE id = $id".scalar<i64>()? > 0
+}

@@ -1,0 +1,8 @@
+{
+  "name": "cybergtm",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@listeningkit/log": "link:@listeningkit/log"
+  }
+}

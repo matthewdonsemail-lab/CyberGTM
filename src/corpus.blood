@@ -1,0 +1,55 @@
+/// The tweets the owner wrote himself, sorted by SubQ, so a draft can be written next to real ones.
+namespace cybergtm.corpus
+
+/// Pulled by the voice skill, which leaves out whatever an agent or a queue sent.
+pub const SOURCE: str = "../../.agents/skills/voice/data/tweets_own.json"
+
+const EXAMPLES: i64 = 6
+
+/// The kinds of tweet the owner writes. `bridge/subq.ts` describes each to SubQ under the same name.
+@derive(std.Json, std.Eq, Copy)
+@std.Json(rename_all: "camelCase")
+pub enum Style { Reaction, Advice, Banter, Thanks, OwnResult, Pushback }
+
+/// One tweet as the skill saves it.
+@derive(std.Json)
+pub struct Saved {
+    pub id: str,
+    pub date: str,
+    pub kind: str,
+    pub views: i64,
+    pub likes: i64,
+    pub score: f64,
+    pub text: str,
+    pub url: str,
+}
+
+@derive(std.Json)
+pub struct Reading { pub id: str, pub style: Style, pub confidence: f64, pub helps: f64 }
+
+@derive(sql.Row)
+pub struct Example { pub text: str, pub style: str, pub likes: i64, pub views: i64 }
+
+/// The name a choice has in the database and in SubQ's answers.
+pub fn name_of<T: std.Json>(choice: T) -> str { std.json.encode(choice).replace("\"", "") }
+
+pub fn save(t: Saved) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO own_tweets(id, kind, text, url, posted_on, views, likes, score)
+        VALUES(${t.id}, ${t.kind}, ${t.text}, ${t.url}, ${t.date}, ${t.views}, ${t.likes}, ${t.score})
+        ON CONFLICT(id) DO UPDATE SET views = excluded.views, likes = excluded.likes, score = excluded.score".exec()?
+}
+
+pub fn unread() -> Vec<cybergtm.posts.Item> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, text FROM own_tweets WHERE style IS NULL ORDER BY score DESC".query_as<cybergtm.posts.Item>()?
+}
+
+pub fn save_reading(r: Reading) needs { sql.Db } fails { sql.Error } {
+    let style = name_of(r.style)
+    let _ = sql"UPDATE own_tweets SET style = $style, helps = ${r.helps} WHERE id = ${r.id}".exec()?
+}
+
+/// the owner's replies of one kind: those about technical trouble first, then those that did best.
+pub fn examples(style: str) -> Vec<Example> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT text, style, likes, views FROM own_tweets WHERE kind = 'reply' AND style = $style
+        ORDER BY helps >= 0.5 DESC, score DESC LIMIT $EXAMPLES".query_as<Example>()?
+}
