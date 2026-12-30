@@ -1,0 +1,8 @@
+namespace cybergtm.bridge
+
+// Constants for cybergtm.bridge.
+
+// The three bridge programs, each asked with one JSON file and answering with one JSON object.
+
+/// A live run sends one reply every few minutes and is waited for.
+const LONGEST_NS: u64 = 6 * 3600 * 1_000_000_000

@@ -1,0 +1,27 @@
+namespace cybergtm.corpus
+
+// Types for cybergtm.corpus.
+
+/// The kinds of tweet the owner writes. `bridge/subq.ts` describes each to SubQ Snap under the same name.
+@derive(std.Json, std.Eq, Copy)
+@std.Json(rename_all: "camelCase")
+pub enum Style { Reaction, Advice, Banter, Thanks, OwnResult, Pushback }
+
+/// One tweet, as it stands in the file that `tweets` in settings.json names.
+@derive(std.Json)
+pub struct Saved {
+    pub id: str,
+    pub date: str,
+    pub kind: str,
+    pub views: i64,
+    pub likes: i64,
+    pub score: f64,
+    pub text: str,
+    pub url: str,
+}
+
+@derive(std.Json)
+pub struct Reading { pub id: str, pub style: Style, pub confidence: f64, pub helps: f64 }
+
+@derive(sql.Row)
+pub struct Example { pub text: str, pub style: str, pub likes: i64, pub views: i64 }

@@ -1,31 +1,4 @@
-/// Reply drafts and what became of them. log's own queue sends them; this only follows along.
 namespace cybergtm.replies
-
-/// How a draft did in log's checks: the owner's voice, then the house style the queue insists on.
-@derive(std.Json, Copy)
-pub struct Voice { pub score: f64, pub needed: f64, pub pass: bool }
-
-/// One reply in the form log's queue takes.
-@derive(std.Json, sql.Row)
-pub struct Target { pub handle: str, pub tweet_url: str, pub text: str, pub post_text: str }
-
-@derive(std.Json)
-pub struct QueueItem { pub tweet_url: str, pub status: str, pub sent_id: str, pub sent_url: str, pub result: str }
-
-@derive(std.Json)
-pub struct Answer { pub id: str, pub handle: str, pub text: str, pub at: str, pub url: str, pub to_url: str }
-
-@derive(sql.Row)
-pub struct Draft {
-    pub post_id: str,
-    pub username: str,
-    pub text: str,
-    pub status: str,
-    pub voice: f64,
-    pub voice_needed: f64,
-    pub note: str,
-    pub approved_by: str,
-}
 
 /// Whether a draft for this post may still change: not once it was handed to the queue.
 pub fn is_open(post_id: str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -87,6 +60,3 @@ pub fn save_answer(a: Answer) needs { sql.Db } fails { sql.Error } {
 pub fn answers() -> Vec<Heard> needs { sql.Db } fails { sql.Error } {
     sql"SELECT handle, text, url FROM answers ORDER BY at DESC".query_as<Heard>()?
 }
-
-@derive(sql.Row)
-pub struct Heard { pub handle: str, pub text: str, pub url: str }

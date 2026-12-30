@@ -1,0 +1,11 @@
+namespace cybergtm.posts
+
+// Constants for cybergtm.posts.
+
+// X posts found through treg, and what SubQ Snap says about each one and its writer.
+
+/// How many of the owner's own verdicts SubQ Snap is shown.
+const EXAMPLES: i64 = 12
+
+/// A search goes back this many weeks, one a run.
+const WEEKS_BACK: i64 = 6

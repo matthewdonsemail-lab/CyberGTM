@@ -1,0 +1,7 @@
+namespace cybergtm.corpus
+
+// Constants for cybergtm.corpus.
+
+// The tweets the owner wrote, sorted by SubQ Snap, so a draft can be written next to real ones.
+
+const EXAMPLES: i64 = 6

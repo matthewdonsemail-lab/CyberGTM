@@ -1,0 +1,161 @@
+namespace cybergtm.posts
+
+// Types for cybergtm.posts.
+
+@derive(std.Json)
+pub struct Author {
+    pub id: str,
+    pub username: str,
+    pub name: str,
+    pub followers: i64,
+    pub verified: bool,
+    pub verification_type: str,
+}
+
+@derive(std.Json)
+pub struct Post {
+    pub id: str,
+    pub text: str,
+    pub created_at: i64,
+    pub likes: i64,
+    pub replies: i64,
+    pub reposts: i64,
+    pub quotes: i64,
+    pub views: i64,
+    pub account: Author,
+    pub query: str,
+}
+
+/// What a writer is doing in a post. `bridge/subq.ts` asks with the same names.
+@derive(std.Json, std.Eq, Copy)
+@std.Json(rename_all: "camelCase")
+pub enum About { Asking, Telling, Venting, Selling, News }
+
+/// SubQ Snap's answer for one post.
+@derive(std.Json)
+pub struct Reading {
+    pub id: str,
+    pub style: cybergtm.corpus.Style,
+    pub confidence: f64,
+    pub own_attack: f64,
+    pub about: About,
+}
+
+@derive(sql.Row, std.Json)
+pub struct Item { pub id: str, pub text: str }
+
+/// A post with everything known about its writer, for SubQ Snap.
+@derive(sql.Row, std.Json)
+pub struct Written {
+    pub id: str,
+    pub text: str,
+    pub handle: str,
+    pub name: str,
+    pub bio: str,
+    pub website: str,
+    pub location: str,
+    pub followers: i64,
+    pub following: i64,
+    pub organization: str,
+    pub checkmark: str,
+}
+
+/// Somebody the owner judged, shown to SubQ Snap as an example.
+@derive(sql.Row, std.Json)
+pub struct Judged {
+    pub text: str,
+    pub handle: str,
+    pub name: str,
+    pub bio: str,
+    pub website: str,
+    pub location: str,
+    pub followers: i64,
+    pub following: i64,
+    pub organization: str,
+    pub checkmark: str,
+    pub verdict: str,
+}
+
+/// Who wrote a post. `bridge/subq.ts` describes each to SubQ Snap under the same name.
+@derive(std.Json, std.Eq, Copy)
+@std.Json(rename_all: "camelCase")
+pub enum Who { Founder, Company, Employee, Creator, Other }
+
+/// SubQ Snap's answer about one writer.
+@derive(std.Json)
+pub struct Fit { pub id: str, pub who: Who, pub own_hit: f64, pub fit: f64 }
+
+@derive(sql.Row)
+pub struct Found {
+    pub id: str,
+    pub username: str,
+    pub account_id: str,
+    pub text: str,
+    pub url: str,
+    pub posted_on: str,
+    pub about: Option<str>,
+    pub style: Option<str>,
+    pub likes: i64,
+    pub followers: i64,
+    pub verification_type: str,
+    pub org_name: str,
+    pub is_seed: bool,
+    pub name: str,
+    pub bio: str,
+    pub website: str,
+    pub who: Option<str>,
+    pub fit: Option<f64>,
+    pub judged: Option<str>,
+    pub mutual: bool,
+    pub tie: str,
+    pub good: bool,
+    pub shared: i64,
+    pub shared_with: str,
+    pub score: Option<f64>,
+    pub why: str,
+    pub more: i64,
+}
+
+/// A good post in the pool SubQ Savant ranks.
+@derive(sql.Row, std.Json)
+pub struct Pooled {
+    pub id: str,
+    pub text: str,
+    pub handle: str,
+    pub name: str,
+    pub bio: str,
+    pub website: str,
+    pub location: str,
+    pub followers: i64,
+    pub following: i64,
+    pub organization: str,
+    pub checkmark: str,
+    pub posted_on: str,
+    pub mutual: bool,
+    pub tie: str,
+    pub shared: i64,
+    pub shared_with: str,
+}
+
+/// SubQ Savant's place for one post: 100 is the best.
+@derive(std.Json)
+pub struct Ranked { pub id: str, pub score: f64, pub why: str }
+
+/// Which posts to list.
+@derive(Copy)
+pub struct Show { pub good: bool, pub affiliates_only: bool = false }
+
+/// A search SubQ Savant wrote from the good posts and SubQ Snap picked from the `written` ones.
+@derive(std.Json)
+pub struct Search { pub query: str, pub written: i64 = 0 }
+
+/// One search over some days, such as `since:2026-12-01 until:2026-12-08`. Empty is every day a first run looks at.
+@derive(sql.Row, std.Json)
+pub struct Days { pub query: str, pub days: str }
+
+@derive(sql.Row)
+struct Query { query: str }
+
+/// A search that ran, how many posts it brought first, and how many of those are about the writer's own attack.
+@derive(sql.Row, std.Json)
+pub struct Used { pub query: str, pub posts: i64, pub real: i64 }

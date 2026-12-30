@@ -1,0 +1,20 @@
+namespace cybergtm
+
+// Constants for cybergtm.
+
+/// The owner's lists are read again after this many seconds.
+const CIRCLE_LASTS: i64 = 24 * 3600
+
+/// Somebody's followers are read again after this many seconds.
+const SHARED_LASTS: i64 = 7 * 24 * 3600
+
+/// Profiles are read on the owner's own X session, so only so many in one run. The rest wait for the next one.
+const MOST_PROFILES: i64 = 20
+
+const MOST_SHARED: i64 = 25
+
+/// So many of the best posts show SubQ Savant how founders word it.
+const LEARNS_FROM: i64 = 20
+
+/// How many earlier searches that did well run again, over days they have not looked at.
+const MOST_PROVEN: i64 = 10

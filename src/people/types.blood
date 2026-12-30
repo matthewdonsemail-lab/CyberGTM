@@ -1,0 +1,36 @@
+namespace cybergtm.people
+
+// Types for cybergtm.people.
+
+// The accounts behind the posts: their profile, their organization, and whether the owner and they follow each other.
+
+/// A profile read through log. Nobody has the handle any more when `found` is false.
+@derive(std.Json)
+pub struct Profile {
+    pub handle: str,
+    pub found: bool,
+    pub name: str,
+    pub bio: str,
+    pub website: str,
+    pub location: str,
+    pub followers: i64,
+    pub following: i64,
+}
+
+/// Which of the owner's circle are among the `read` newest followers of `handle`.
+@derive(std.Json)
+pub struct Sharer { pub handle: str, pub read: i64, pub known: Vec<str> }
+
+/// Somebody who follows the owner, or whom the owner follows.
+@derive(std.Json)
+pub struct Known {
+    pub id: str,
+    pub username: str,
+    pub name: str,
+    pub bio: str,
+    pub location: str,
+    pub followers: i64,
+    pub following: i64,
+    pub follows_us: bool,
+    pub we_follow: bool,
+}

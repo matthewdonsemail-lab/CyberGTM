@@ -1,5 +1,8 @@
-/// The database: one file. A later change to its tables is a new migration after the first.
 namespace cybergtm.schema
+
+// Constants for cybergtm.schema.
+
+// The database: one file. A later change to its tables is a new migration after the first.
 
 pub const PATH: str = "data/cybergtm.db"
 
@@ -129,12 +132,3 @@ INSERT OR IGNORE INTO searches(query, made_at) SELECT found_by, min(first_seen_a
   WHERE found_by LIKE '(%' AND found_by NOT LIKE '%from:%' GROUP BY found_by;
 UPDATE searches SET ran_at = coalesce((SELECT max(first_seen_at) FROM posts WHERE found_by = query), made_at);
 """
-
-pub fn migrate() needs { sql.Db } fails { sql.Error } {
-    let steps: Vec<sql.Migration> = [
-        sql.Migration { version: 1, name: "first", up: FIRST },
-        sql.Migration { version: 2, name: "days_searched", up: DAYS_SEARCHED },
-        sql.Migration { version: 3, name: "plays", up: cybergtm.generated.PLAYS_DDL },
-    ]
-    let _ = sql.migrate(steps)?
-}
