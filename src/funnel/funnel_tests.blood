@@ -1,0 +1,19 @@
+namespace cybergtm.funnel_tests
+
+test "a lead's funnel runs in order: reply, then the DM opener becomes due after it is sent" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        let _ = sql"INSERT INTO accounts(id, username, name, followers, verified, verification_type) VALUES('ada', 'ada', 'Ada', 5, 0, '')".exec()?
+        let _ = cybergtm.plays.create("founders", "", [], 1)?
+        let id = cybergtm.funnel.start("founders", "ada", 100)?
+        assert !id.is_empty()
+        assert cybergtm.funnel.start("founders", "ada", 101)?.is_empty()
+        let steps = cybergtm.funnel.steps(id)?
+        assert steps.len() == 4 && steps[0].kind == "reply_send" && steps[3].kind == "dm_send"
+        assert cybergtm.funnel.due(100)?.len() == 1
+        cybergtm.funnel.sent(id, 0, 200, cybergtm.funnel.OPENER_AFTER)?
+        assert cybergtm.funnel.due(250)?.is_empty()
+        let d = cybergtm.funnel.due(321)?
+        assert d.len() == 1 && d[0].ord == 1
+    }
+}

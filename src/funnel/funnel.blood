@@ -1,0 +1,51 @@
+/// The reply-guy funnel (issue 1): reply, then DM opener, then follow-up, then the ask.
+/// The steps are rows in sequence_steps; nothing goes out until the step before it is sent.
+namespace cybergtm.funnel
+
+/// Starts a lead's sequence with its four steps planned. Empty when the lead already has one.
+pub fn start(campaign: str, lead: str, now: i64) -> str needs { sql.Db } fails { sql.Error } {
+    for s in all()? {
+        if s.campaign_id == campaign && s.lead_id == lead && s.state != "done" { return "" }
+    }
+    let id = "s-${lead}-$now"
+    let _ = sql"INSERT INTO sequences(id, campaign_id, lead_id, state, created_at) VALUES(${id}, ${campaign}, ${lead}, 'active', $now)".exec()?
+    let _ = sql"INSERT INTO sequence_steps(sequence_id, ord, kind, state) VALUES(${id}, 0, 'reply_send', 'planned')".exec()?
+    let _ = sql"INSERT INTO sequence_steps(sequence_id, ord, kind, state) VALUES(${id}, 1, 'dm_send', 'planned')".exec()?
+    let _ = sql"INSERT INTO sequence_steps(sequence_id, ord, kind, state) VALUES(${id}, 2, 'dm_send', 'planned')".exec()?
+    let _ = sql"INSERT INTO sequence_steps(sequence_id, ord, kind, state) VALUES(${id}, 3, 'dm_send', 'planned')".exec()?
+    id
+}
+
+pub fn all() -> Vec<Sequence> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, campaign_id, lead_id, state, created_at FROM sequences ORDER BY created_at".query_as<Sequence>()?
+}
+
+pub fn steps(sequence: str) -> Vec<Step> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT sequence_id, ord, kind, state, due_at, approved_by FROM sequence_steps WHERE sequence_id = ${sequence} ORDER BY ord".query_as<Step>()?
+}
+
+/// Marks one step sent; the next step of the sequence becomes due `after` seconds later.
+pub fn sent(sequence: str, ord: i64, now: i64, after: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE sequence_steps SET state = 'sent', sent_at = $now WHERE sequence_id = ${sequence} AND ord = $ord".exec()?
+    let next = ord + 1
+    let when = now + after
+    let _ = sql"UPDATE sequence_steps SET due_at = $when WHERE sequence_id = ${sequence} AND ord = $next AND state = 'planned'".exec()?
+}
+
+fn before_sent(sequence: str, ord: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let open = sql"SELECT count(*) AS n FROM sequence_steps WHERE sequence_id = ${sequence} AND ord < $ord AND state <> 'sent'".query_as<Count>()?
+    open[0].n == 0
+}
+
+/// The one step per active sequence that is due now: planned, due, and its earlier steps all sent.
+pub fn due(now: i64) -> Vec<Step> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Step> = []
+    let rows = sql"SELECT s.sequence_id, s.ord, s.kind, s.state, s.due_at, s.approved_by FROM sequence_steps s
+        JOIN sequences q ON q.id = s.sequence_id
+        WHERE q.state = 'active' AND s.state = 'planned' AND s.due_at <= $now
+        ORDER BY s.due_at, s.ord".query_as<Step>()?
+    for r in rows {
+        if before_sent(r.sequence_id.clone(), r.ord.clone())? { out.push(r.clone()) }
+    }
+    out
+}

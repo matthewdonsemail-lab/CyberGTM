@@ -1,0 +1,12 @@
+namespace cybergtm.funnel
+
+// Constants for cybergtm.funnel.
+
+/// How long after the reply lands the DM opener is due, in seconds.
+pub const OPENER_AFTER: i64 = 120
+
+/// How long to wait for an answer before the follow-up is due: one day.
+pub const FOLLOW_UP_AFTER: i64 = 24 * 3600
+
+/// How long after the follow-up the ask is due: three days.
+pub const ASK_AFTER: i64 = 3 * 24 * 3600

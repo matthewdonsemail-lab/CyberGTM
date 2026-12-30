@@ -1,0 +1,29 @@
+namespace cybergtm.funnel
+
+// Types for cybergtm.funnel.
+
+/// One step of a lead's funnel, as it sits in its sequence.
+@derive(sql.Row, std.Json)
+pub struct Step {
+    pub sequence_id: str,
+    pub ord: i64,
+    pub kind: str,
+    pub state: str,
+    pub due_at: i64,
+    pub approved_by: str,
+}
+
+/// A lead's sequence: reply, DM opener, follow-up, ask.
+@derive(sql.Row, std.Json)
+pub struct Sequence {
+    pub id: str,
+    pub campaign_id: str,
+    pub lead_id: str,
+    pub state: str,
+    pub created_at: i64,
+}
+
+@derive(sql.Row)
+struct Count {
+    pub n: i64,
+}
