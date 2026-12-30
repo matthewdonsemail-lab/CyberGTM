@@ -1,0 +1,15 @@
+namespace cybergtm.mcp
+
+// Constants for cybergtm.mcp.
+
+/// The JSON-RPC protocol revision log's server and CyberGTM speak.
+pub const PROTOCOL: str = "2025-06-18"
+
+/// How long one line from the server may take before it is given up on.
+pub const ANSWER_NS: u64 = 90 * 1_000_000_000
+
+/// The size of one read from the server's stdout.
+pub const CHUNK: u64 = 65536
+
+/// Where log's MCP server lives when LOG_HOME says nothing.
+pub const LOG_HOME: str = "/root/log-fix"

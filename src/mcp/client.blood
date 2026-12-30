@@ -1,0 +1,86 @@
+/// The MCP client: log's tool server, spoken to directly in Blood over its stdin and stdout.
+namespace cybergtm.mcp
+
+fn put(mut c: std.sys.PipeChild, line: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    c.write_all(line)?
+    c.write_all("\n")?
+}
+
+/// Reads one line (up to the newline) from the server's stdout. Nothing when the server has closed.
+fn line(mut c: std.sys.PipeChild) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let acc = ""
+    let chunk = std.bytes.Bytes.zeroed(CHUNK)
+    loop {
+        if std.text.contains(acc, "\n") {
+            let at: u64 = std.text.find(acc, "\n") catch { _ => 0 }
+            return .Some(acc[0..at].clone())
+        }
+        let got = c.read_within(mut chunk, ANSWER_NS)?
+        if got == 0 {
+            if std.text.len(acc) == 0 { return .None }
+            return .Some(acc)
+        }
+        std.text.push_utf8(mut acc, chunk.view_range(0, got))?
+    }
+}
+
+/// The first line that answers this id; notifications in between are passed over.
+fn wait(mut c: std.sys.PipeChild, id: i64) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    loop {
+        let next = line(mut c)?
+        if next is .Some(text) {
+            if std.text.contains(text, "\"id\":$id") { return .Some(text.clone()) }
+        } else {
+            return .None
+        }
+    }
+}
+
+/// Starts the server and says hello. Returns the server's first answer, or None when it never came.
+pub fn start(mut c: std.sys.PipeChild) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":${std.json.encode(PROTOCOL)},\"capabilities\":{},\"clientInfo\":{\"name\":\"cybergtm\",\"version\":\"0.1\"}}}"
+    put(mut c, init)?
+    let hello = wait(mut c, 1)?
+    if hello is .None { return .None }
+    put(mut c, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")?
+    hello
+}
+
+/// Runs a tool and decodes `structuredContent` into `R`. A JSON-RPC error, or the server closing, fails the call.
+pub fn call<R: std.Json>(mut c: std.sys.PipeChild, id: i64, tool: str, args: str) -> R needs { std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    let params = "{\"name\":${std.json.encode(tool)},\"arguments\":$args}"
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":$params}"
+    put(mut c, request)?
+    let answer = wait(mut c, id)? ?? fail std.NotFound {}
+    let cur = std.json.Cursor.new(answer)
+    if cur.opt_field("error")? is .Some(_) { fail std.NotFound {} }
+    let res = cur.field("result")?
+    if res.opt_field("isError")? is .Some(e) {
+        if e.as_bool()? { fail std.NotFound {} }
+    }
+    res.field("structuredContent")?.decode<R>()?
+}
+
+/// tools/list: the names the server offers.
+pub fn tools(mut c: std.sys.PipeChild, id: i64) -> Vec<Tool> needs { std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    put(mut c, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/list\",\"params\":{}}")?
+    let answer = wait(mut c, id)? ?? fail std.NotFound {}
+    let cur = std.json.Cursor.new(answer)
+    let res = cur.field("result")?
+    let listed: Listing = res.decode<Listing>()?
+    listed.tools
+}
+
+/// The command that starts log's MCP server, from LOG_HOME or the default checkout.
+pub fn server() -> Server needs { std.sys.Env } {
+    let home = std.sys.Env.var("LOG_HOME") ?? LOG_HOME
+    Server { program: "bun", args: ["${home}/bin/logMcp.ts"], env: ["LOG_MCP_RELOAD=off"] }
+}
+
+/// Spawns the server as a child whose stdout we read and whose stdin we write.
+pub fn spawn(s: Server) -> std.sys.PipeChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(s.program.clone())
+    for a in s.args { cmd.args.push(a.clone()) }
+    cmd.env = .Some(s.env.clone())
+    std.sys.spawn_stdin(cmd)?
+}

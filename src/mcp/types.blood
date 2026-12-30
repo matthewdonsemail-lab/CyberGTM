@@ -1,0 +1,30 @@
+namespace cybergtm.mcp
+
+// Types for cybergtm.mcp.
+
+/// Where the server is: the program that runs it and its arguments.
+@derive(std.Json)
+pub struct Server {
+    pub program: str = "bun",
+    pub args: Vec<str> = [],
+    pub env: Vec<str> = ["LOG_MCP_RELOAD=off"],
+}
+
+/// One tool as tools/list names it.
+@derive(std.Json)
+pub struct Tool {
+    pub name: str = "",
+    pub description: str = "",
+}
+
+@derive(std.Json)
+pub struct Listing {
+    pub tools: Vec<Tool> = [],
+}
+
+/// Why a call did not come back: the JSON-RPC error text, or log's refusal in its own words.
+@derive(std.Json)
+pub struct Fault {
+    pub code: i64 = 0,
+    pub message: str = "",
+}
