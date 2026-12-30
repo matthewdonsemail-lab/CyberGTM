@@ -69,6 +69,19 @@ enum Cmd {
     Follow { @cli.Command(positional: true) handle: str, @cli.Command(help: "who approved it") by: str, live: bool },
     @cli.Command(help: "read what became of the replies, who answered and who followed back")
     Watch,
+    @cli.Command(help: "make a campaign (a play) from a file of seed searches, and show its steps")
+    Campaign {
+        @cli.Command(positional: true) name: str,
+        @cli.Command(default: "", help: "what the campaign is for") goal: str,
+        @cli.Command(default: "searches.txt", help: "file of seed searches, one on a line") seed: str,
+    },
+    @cli.Command(help: "the live queue: what is queued, running or done; --enqueue puts a campaign's searches on it")
+    Queue {
+        @cli.Command(default: "0", help: "show rows after this seq") after: i64,
+        @cli.Command(default: "", help: "campaign name to put its searches on the queue first") enqueue: str,
+    },
+    @cli.Command(help: "the steps of a campaign, the play")
+    Play { @cli.Command(positional: true) campaign: str },
 }
 
 fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -352,6 +365,35 @@ fn watch(now: i64) -> bool needs { cybergtm.bridge.World, sql.Db } fails { std.s
 
 fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
+fn play(campaign: str) needs { std.sys.Stdio, sql.Db } fails { std.sys.IoError, sql.Error } {
+    for s in cybergtm.plays.steps(campaign)? {
+        say("${s.n}  ${s.act}: ${s.step}  [${s.tools}]  done when: ${s.done_when}")?
+    }
+}
+
+fn campaign(name: str, goal: str, seed: str, now: i64) needs { std.sys.Stdio, std.sys.Fs, sql.Db } fails { std.sys.IoError, std.Malformed, sql.Error } {
+    let seeds: Vec<str> = []
+    for line in std.sys.Fs.read_text(seed)?.lines() {
+        if !line.trim().is_empty() { seeds.push(line.trim().clone()) }
+    }
+    if cybergtm.plays.create(name, goal, seeds, now)? {
+        say("campaign $name made: ${cybergtm.plays.steps(name)?.len()} steps, ${cybergtm.plays.searches(name)?.len()} seed searches")?
+    } else {
+        say("campaign $name is there already: ${cybergtm.plays.steps(name)?.len()} steps, ${cybergtm.plays.searches(name)?.len()} searches")?
+    }
+    play(name)?
+}
+
+fn queue(after: i64, enqueue: str, now: i64) needs { std.sys.Stdio, sql.Db } fails { std.sys.IoError, sql.Error } {
+    if !enqueue.is_empty() {
+        let n = cybergtm.plays.enqueue_searches(enqueue, now)?
+        say("$n searches queued for campaign $enqueue")?
+    }
+    for item in cybergtm.plays.tail(after)? {
+        say("${item.seq}  ${item.kind}  ${item.state}  step ${item.step_n}  ${item.payload}")?
+    }
+}
+
 fn run(cmd: Cmd) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
     std.sys.Fs.make_dir_all("data")?
     if cmd is .Send { by, window, min_gap, live } {
@@ -377,6 +419,9 @@ fn run(cmd: Cmd) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clo
             },
             .Send { .. } => {},
             .Follow { handle, by, live } => follow(handle, by, live)?,
+            .Campaign { name, goal, seed } => campaign(name, goal, seed, now)?,
+            .Queue { after, enqueue } => queue(after, enqueue, now)?,
+            .Play { campaign } => play(campaign)?,
             .Watch => {
                 let _ = watch(now)?
                 circle(now)?

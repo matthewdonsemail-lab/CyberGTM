@@ -4,5 +4,10 @@
   "type": "module",
   "dependencies": {
     "@listeningkit/log": "link:@listeningkit/log"
+  },
+  "scripts": {
+    "schema:build": "bun scripts/schemaBuild.ts",
+    "schema:check": "bun scripts/schemaBuild.ts --check",
+    "test": "blood test"
   }
 }

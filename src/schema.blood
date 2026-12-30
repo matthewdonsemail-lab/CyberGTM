@@ -134,6 +134,7 @@ pub fn migrate() needs { sql.Db } fails { sql.Error } {
     let steps: Vec<sql.Migration> = [
         sql.Migration { version: 1, name: "first", up: FIRST },
         sql.Migration { version: 2, name: "days_searched", up: DAYS_SEARCHED },
+        sql.Migration { version: 3, name: "plays", up: cybergtm.generated.PLAYS_DDL },
     ]
     let _ = sql.migrate(steps)?
 }

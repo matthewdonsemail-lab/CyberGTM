@@ -1,0 +1,36 @@
+/// The play tables and the queue, against a database in memory.
+namespace cybergtm.plays_tests
+
+test "a campaign is a play: its steps on the record, the seeds as searches, and its searches go on the queue in order" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        assert cybergtm.plays.create("founders", "find founders under attack", ["q one", "q two"], 10)?
+        assert !cybergtm.plays.create("founders", "", [], 11)?
+        let steps = cybergtm.plays.steps("founders")?
+        assert steps.len() == 4
+        assert steps[0].n == 1 && steps[0].act == "reply"
+        assert steps[3].act == "watch"
+        assert cybergtm.plays.searches("founders")?.len() == 2
+        let n = cybergtm.plays.enqueue_searches("founders", 12)?
+        assert n == 2
+        let tail = cybergtm.plays.tail(0)?
+        assert tail.len() == 2
+        assert tail[0].kind == "search" && tail[0].state == "queued" && tail[0].step_n == 1
+        assert tail[0].seq < tail[1].seq
+        assert cybergtm.plays.tail(tail[0].seq)?.len() == 1
+    }
+}
+
+test "the step log joins a queue row, a campaign and a lead, and reads back in order" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        cybergtm.schema.migrate()?
+        let _ = cybergtm.plays.create("founders", "", [], 10)?
+        let _ = cybergtm.plays.note(7, 1, "founders", "@ada", "search", "treg.search", "{}", "{}", "ok", 120, 20)?
+        let _ = cybergtm.plays.note(7, 2, "founders", "@ada", "snap_judge", "subq.snap", "{}", "{}", "ok", 40, 21)?
+        let rows = cybergtm.plays.log("@ada")?
+        assert rows.len() == 2
+        assert rows[0].tool == "treg.search" && rows[1].kind == "snap_judge"
+        assert rows[0].queue_seq < rows[1].queue_seq
+        assert rows[0].seq < rows[1].seq
+    }
+}

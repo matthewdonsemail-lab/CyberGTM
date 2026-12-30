@@ -1,0 +1,125 @@
+/// Campaigns are plays: the steps an owner runs for one goal, the searches that feed them, the queue that
+/// carries them out, and the log of every call. The tables come from schema.yaml (src/generated/plays.blood).
+namespace cybergtm.plays
+
+@derive(sql.Row, std.Json)
+pub struct Campaign {
+    pub id: str,
+    pub name: str,
+    pub goal: str,
+    pub status: str,
+    pub created_at: i64,
+}
+
+/// One step of the play: log's use-case steps table columns: n, act, step, tools, done_when.
+@derive(sql.Row, std.Json)
+pub struct PlayStep {
+    pub n: i64,
+    pub act: str,
+    pub step: str,
+    pub tools: str,
+    pub done_when: str,
+}
+
+@derive(sql.Row, std.Json)
+pub struct Search {
+    pub id: i64,
+    pub text: str,
+    pub source: str,
+    pub picked_by_snap: i64,
+    pub last_run_at: i64,
+}
+
+@derive(sql.Row, std.Json)
+pub struct QueueItem {
+    pub seq: i64,
+    pub campaign_id: str,
+    pub run_id: i64,
+    pub step_n: i64,
+    pub kind: str,
+    pub state: str,
+    pub lead_id: str,
+    pub payload: str,
+    pub due_at: i64,
+    pub created_at: i64,
+    pub note: str,
+}
+
+@derive(sql.Row, std.Json)
+pub struct Logged {
+    pub seq: i64,
+    pub run_id: i64,
+    pub queue_seq: i64,
+    pub campaign_id: str,
+    pub lead_id: str,
+    pub kind: str,
+    pub tool: str,
+    pub state: str,
+    pub ms: i64,
+    pub at: i64,
+}
+
+@derive(sql.Row)
+struct Number {
+    pub n: i64,
+}
+
+/// Makes a campaign and its four steps, keeps the searches it was seeded with. False when it is there already.
+pub fn create(name: str, goal: str, seeds: Vec<str>, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let made = sql"INSERT OR IGNORE INTO campaigns(id, name, goal, created_at) VALUES(${name}, ${name}, ${goal}, $now)".exec()?
+    if made == 0 { return false }
+    let _ = sql"INSERT INTO campaign_steps(campaign_id, n, act, step, tools, done_when) VALUES
+        (${name}, 1, 'reply', 'reply on their post', 'voice, twitterReply, twitterQueueSendLive', 'X answer is sent'),
+        (${name}, 2, 'dm 1', 'first DM, their post quoted first', 'voice, twitterDm, twitterQueueSendLive', 'X answer is sent'),
+        (${name}, 3, 'dm 2', 'follow up, never the ask', 'voice, twitterQueueSendLive', 'X answer is sent'),
+        (${name}, 4, 'watch', 'did they answer?', 'twitterNotifications', 'they answered, or 7 days passed')".exec()?
+    for line in seeds {
+        let _ = sql"INSERT OR IGNORE INTO campaign_searches(campaign_id, text) VALUES(${name}, ${line})".exec()?
+    }
+    true
+}
+
+pub fn all() -> Vec<Campaign> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, goal, status, created_at FROM campaigns ORDER BY created_at DESC".query_as<Campaign>()?
+}
+
+/// The play: the campaign's steps, in order.
+pub fn steps(campaign: str) -> Vec<PlayStep> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT n, act, step, tools, done_when FROM campaign_steps WHERE campaign_id = ${campaign} ORDER BY n".query_as<PlayStep>()?
+}
+
+pub fn searches(campaign: str) -> Vec<Search> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, text, source, picked_by_snap, last_run_at FROM campaign_searches WHERE campaign_id = ${campaign} ORDER BY id".query_as<Search>()?
+}
+
+/// Puts a search on the queue for every seed of the campaign that has not run yet. Returns how many.
+pub fn enqueue_searches(campaign: str, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, text, source, picked_by_snap, last_run_at FROM campaign_searches
+        WHERE campaign_id = ${campaign} AND last_run_at = 0 ORDER BY id".query_as<Search>()?
+    let n: i64 = 0
+    for s in rows {
+        let _ = sql"INSERT INTO queue(campaign_id, step_n, kind, payload, created_at) VALUES(${campaign}, 1, 'search', ${s.text}, $now)".exec()?
+        n += 1
+    }
+    n
+}
+
+/// The live queue after `after`: what is queued, running, done, and in what order.
+pub fn tail(after: i64) -> Vec<QueueItem> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT seq, campaign_id, run_id, step_n, kind, state, lead_id, payload, due_at, created_at, note
+        FROM queue WHERE seq > ${after} ORDER BY seq".query_as<QueueItem>()?
+}
+
+/// Writes one row of the step log: the exact tool log or the bridge was asked for, what went in and what came back.
+pub fn note(run_id: i64, queue_seq: i64, campaign: str, lead: str, kind: str, tool: str, request: str, response: str, state: str, ms: i64, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO steps(run_id, queue_seq, campaign_id, lead_id, kind, tool, request, response, state, ms, at)
+        VALUES(${run_id}, ${queue_seq}, ${campaign}, ${lead}, ${kind}, ${tool}, ${request}, ${response}, ${state}, ${ms}, $now)".exec()?
+    let rows = sql"SELECT last_insert_rowid() AS n".query_as<Number>()?
+    rows[0].n
+}
+
+/// Everything one lead's play did, in the order it happened.
+pub fn log(lead: str) -> Vec<Logged> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT seq, run_id, queue_seq, campaign_id, lead_id, kind, tool, state, ms, at
+        FROM steps WHERE lead_id = ${lead} ORDER BY seq".query_as<Logged>()?
+}

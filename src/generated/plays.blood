@@ -1,0 +1,102 @@
+// Written by scripts/schemaBuild.ts from schema.yaml. Do not edit by hand.
+namespace cybergtm.generated
+
+/// The plays tables: campaigns, their steps, their searches, runs, the queue, the step log, sequences.
+pub const PLAYS_DDL: str = """
+CREATE TABLE campaigns(
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  goal TEXT DEFAULT '',
+  phrase TEXT DEFAULT '',
+  status TEXT CHECK(status IN ('active', 'paused', 'done')) DEFAULT 'active',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE campaign_steps(
+  campaign_id TEXT NOT NULL REFERENCES campaigns(id),
+  n INTEGER NOT NULL,
+  act TEXT NOT NULL,
+  step TEXT NOT NULL,
+  tools TEXT NOT NULL,
+  done_when TEXT NOT NULL,
+  done_at INTEGER DEFAULT NULL,
+  PRIMARY KEY(campaign_id, n)
+);
+CREATE TABLE campaign_searches(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  campaign_id TEXT NOT NULL REFERENCES campaigns(id),
+  text TEXT NOT NULL,
+  source TEXT CHECK(source IN ('hand', 'savant')) DEFAULT 'hand',
+  picked_by_snap INTEGER DEFAULT 0,
+  last_run_at INTEGER DEFAULT 0,
+  hits INTEGER DEFAULT 0,
+  good_hits INTEGER DEFAULT 0,
+  UNIQUE(campaign_id, text)
+);
+CREATE TABLE runs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  campaign_id TEXT DEFAULT '',
+  kind TEXT NOT NULL,
+  status TEXT DEFAULT 'running',
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER DEFAULT 0
+);
+CREATE TABLE queue(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  campaign_id TEXT DEFAULT '',
+  run_id INTEGER DEFAULT 0,
+  step_n INTEGER DEFAULT 0,
+  kind TEXT NOT NULL CHECK(kind IN ('search', 'snap_judge', 'profile_read', 'savant_searches', 'savant_rank', 'draft', 'voice_check', 'approve', 'reply_send', 'dm_send', 'follow', 'watch', 'queue')),
+  state TEXT CHECK(state IN ('queued', 'running', 'done', 'failed', 'blocked', 'held', 'cancelled')) DEFAULT 'queued',
+  lead_id TEXT DEFAULT '',
+  payload TEXT DEFAULT '{}',
+  attempts INTEGER DEFAULT 0,
+  due_at INTEGER DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  claimed_at INTEGER DEFAULT 0,
+  finished_at INTEGER DEFAULT 0,
+  note TEXT DEFAULT ''
+);
+CREATE TABLE steps(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER DEFAULT 0,
+  queue_seq INTEGER DEFAULT 0,
+  campaign_id TEXT DEFAULT '',
+  lead_id TEXT DEFAULT '',
+  kind TEXT NOT NULL CHECK(kind IN ('search', 'snap_judge', 'profile_read', 'savant_searches', 'savant_rank', 'draft', 'voice_check', 'approve', 'reply_send', 'dm_send', 'follow', 'watch', 'queue')),
+  tool TEXT NOT NULL,
+  request TEXT DEFAULT '{}',
+  response TEXT DEFAULT '{}',
+  external_id TEXT DEFAULT '',
+  ms INTEGER DEFAULT 0,
+  tokens_in INTEGER DEFAULT 0,
+  tokens_out INTEGER DEFAULT 0,
+  cost_usd REAL DEFAULT 0,
+  state TEXT CHECK(state IN ('ok', 'refused', 'lost', 'failed')) DEFAULT 'ok',
+  at INTEGER NOT NULL
+);
+CREATE TABLE sequences(
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL REFERENCES campaigns(id),
+  lead_id TEXT NOT NULL REFERENCES accounts(id),
+  goal TEXT DEFAULT '',
+  state TEXT DEFAULT 'active',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE sequence_steps(
+  sequence_id TEXT NOT NULL REFERENCES sequences(id),
+  ord INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('search', 'snap_judge', 'profile_read', 'savant_searches', 'savant_rank', 'draft', 'voice_check', 'approve', 'reply_send', 'dm_send', 'follow', 'watch', 'queue')),
+  text TEXT DEFAULT '',
+  due_at INTEGER DEFAULT 0,
+  state TEXT DEFAULT 'planned',
+  approved_by TEXT DEFAULT '',
+  approved_hash TEXT DEFAULT '',
+  sent_at INTEGER DEFAULT 0,
+  external_id TEXT DEFAULT '',
+  PRIMARY KEY(sequence_id, ord)
+);
+CREATE INDEX queue_state ON queue(state, seq);
+CREATE INDEX steps_lead ON steps(lead_id, seq);
+CREATE INDEX steps_run ON steps(run_id, seq);
+CREATE INDEX campaign_searches_campaign ON campaign_searches(campaign_id);
+"""

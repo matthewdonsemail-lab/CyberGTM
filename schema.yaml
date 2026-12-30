@@ -1,0 +1,121 @@
+# CyberGTM's schema, the one source. `bun run schema:build` writes src/generated/plays.blood and
+# docs/schema.md from this; `bun run schema:check` fails when they are out of date. Edit here only.
+#
+# campaigns are plays, the way log's use cases are: a campaign has steps (n, act, step, tools, done_when),
+# the same four columns a use-case steps table has (docs/useCases). queue rows and steps rows carry the
+# campaign and the step they belong to, so everything one play did joins.
+version: 1
+
+enums:
+  campaign_status: [active, paused, done]
+  queue_state: [queued, running, done, failed, blocked, held, cancelled]
+  step_state: [ok, refused, lost, failed]
+  step_kind: [search, snap_judge, profile_read, savant_searches, savant_rank, draft, voice_check, approve, reply_send, dm_send, follow, watch, queue]
+  search_source: [hand, savant]
+
+tables:
+  campaigns:
+    columns:
+      id: {type: text, pk: true}
+      name: {type: text, unique: true}
+      goal: {type: text, default: "''"}
+      phrase: {type: text, default: "''"}
+      status: {type: text, enum: campaign_status, default: active}
+      created_at: {type: integer}
+
+  campaign_steps:
+    columns:
+      campaign_id: {type: text, ref: campaigns.id}
+      n: {type: integer}
+      act: {type: text}
+      step: {type: text}
+      tools: {type: text}
+      done_when: {type: text}
+      done_at: {type: integer, default: "NULL"}
+    primary_key: [campaign_id, n]
+
+  campaign_searches:
+    columns:
+      id: {type: integer, pk: true, autoincrement: true}
+      campaign_id: {type: text, ref: campaigns.id}
+      text: {type: text}
+      source: {type: text, enum: search_source, default: hand}
+      picked_by_snap: {type: boolean, default: "0"}
+      last_run_at: {type: integer, default: "0"}
+      hits: {type: integer, default: "0"}
+      good_hits: {type: integer, default: "0"}
+    unique: [[campaign_id, text]]
+
+  runs:
+    columns:
+      id: {type: integer, pk: true, autoincrement: true}
+      campaign_id: {type: text, default: "''"}
+      kind: {type: text}
+      status: {type: text, default: "'running'"}
+      started_at: {type: integer}
+      ended_at: {type: integer, default: "0"}
+
+  queue:
+    columns:
+      seq: {type: integer, pk: true, autoincrement: true}
+      campaign_id: {type: text, default: "''"}
+      run_id: {type: integer, default: "0"}
+      step_n: {type: integer, default: "0"}
+      kind: {type: text, enum: step_kind}
+      state: {type: text, enum: queue_state, default: queued}
+      lead_id: {type: text, default: "''"}
+      payload: {type: text, default: "'{}'"}
+      attempts: {type: integer, default: "0"}
+      due_at: {type: integer, default: "0"}
+      created_at: {type: integer}
+      claimed_at: {type: integer, default: "0"}
+      finished_at: {type: integer, default: "0"}
+      note: {type: text, default: "''"}
+
+  steps:
+    columns:
+      seq: {type: integer, pk: true, autoincrement: true}
+      run_id: {type: integer, default: "0"}
+      queue_seq: {type: integer, default: "0"}
+      campaign_id: {type: text, default: "''"}
+      lead_id: {type: text, default: "''"}
+      kind: {type: text, enum: step_kind}
+      tool: {type: text}
+      request: {type: text, default: "'{}'"}
+      response: {type: text, default: "'{}'"}
+      external_id: {type: text, default: "''"}
+      ms: {type: integer, default: "0"}
+      tokens_in: {type: integer, default: "0"}
+      tokens_out: {type: integer, default: "0"}
+      cost_usd: {type: real, default: "0"}
+      state: {type: text, enum: step_state, default: ok}
+      at: {type: integer}
+
+  sequences:
+    columns:
+      id: {type: text, pk: true}
+      campaign_id: {type: text, ref: campaigns.id}
+      lead_id: {type: text, ref: accounts.id}
+      goal: {type: text, default: "''"}
+      state: {type: text, default: "'active'"}
+      created_at: {type: integer}
+
+  sequence_steps:
+    columns:
+      sequence_id: {type: text, ref: sequences.id}
+      ord: {type: integer}
+      kind: {type: text, enum: step_kind}
+      text: {type: text, default: "''"}
+      due_at: {type: integer, default: "0"}
+      state: {type: text, default: "'planned'"}
+      approved_by: {type: text, default: "''"}
+      approved_hash: {type: text, default: "''"}
+      sent_at: {type: integer, default: "0"}
+      external_id: {type: text, default: "''"}
+    primary_key: [sequence_id, ord]
+
+indexes:
+  - "CREATE INDEX queue_state ON queue(state, seq)"
+  - "CREATE INDEX steps_lead ON steps(lead_id, seq)"
+  - "CREATE INDEX steps_run ON steps(run_id, seq)"
+  - "CREATE INDEX campaign_searches_campaign ON campaign_searches(campaign_id)"
