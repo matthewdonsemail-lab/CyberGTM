@@ -2,7 +2,7 @@ namespace cybergtm.bridge
 
 // Types for cybergtm.bridge.
 
-pub bundle World = { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock }
+pub bundle World = { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env, http.Client }
 
 @derive(std.Json)
 pub struct TregAsk {
@@ -21,9 +21,6 @@ pub struct TregSays {
     pub sharers: Vec<cybergtm.people.Sharer>,
     pub errors: Vec<str>,
 }
-
-@derive(std.Json)
-pub struct SubqAsk<I> { pub kind: str, pub items: Vec<I>, pub judged: Vec<cybergtm.posts.Judged>, pub used: Vec<cybergtm.posts.Used> = [] }
 
 /// SubQ Snap's readings of posts, of their writers, or of the owner's own tweets: `R` says which, and refuses a choice it does not know.
 @derive(std.Json)
