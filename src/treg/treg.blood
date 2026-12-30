@@ -1,0 +1,416 @@
+/// treg: X searches, the owner's circle, shared followers and single posts, through the `treg` command.
+/// This replaces the old `bridge/treg.ts`. A free call is asked for first; once treg's free calls for the hour are
+/// used up, the rest are paid for, up to `MOST_PAID` in one run.
+namespace cybergtm.treg
+
+const SEARCH_ENDPOINT: str = "anyapi.x.search.posts"
+const POST_ENDPOINT: str = "getxapi.x.post.detail"
+
+const DAYS_BACK: i64 = 45
+/// 200 followers a page, the newest first.
+const FOLLOWER_PAGES: i64 = 5
+const PAGE: i64 = 20
+const MOST_PAID: i64 = 150
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct SearchBody {
+    query: str,
+    limit: i64,
+    query_type: str,
+}
+
+struct Runner {
+    free: bool,
+    paid: i64,
+}
+
+enum TregError {
+    TooManyPaid,
+    Said { said: str },
+    Broken { why: str },
+}
+
+fn ok_exit(status: std.sys.Exit) -> bool {
+    match status {
+        std.sys.Exit.Code { code } => code == 0,
+        _ => false,
+    }
+}
+
+fn short(text: str) -> str {
+    let one = text.replace("\n", " ").replace("\r", " ").trim().clone()
+    if one.len() > 300 { one[0..one.floor_char_boundary(300)].clone() } else { one }
+}
+
+fn since_date() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let earlier = std.time.add(now, std.time.seconds(-DAYS_BACK)) catch { _ => now }
+    let text = std.time.format_rfc3339(earlier)
+    text[0..10].clone()
+}
+
+// `days` says which days to search. Empty means the first time, over all of them. A search may say itself if it wants replies.
+fn complete(query: str, days: str, since: str) -> str {
+    let parts: Vec<str> = []
+    parts.push(query.clone())
+    parts.push("filter:blue_verified lang:en".clone())
+    if !query.contains("filter:replies") { parts.push("-filter:replies".clone()) }
+    parts.push(if days.is_empty() { "since:$since" } else { days.clone() })
+    std.text.join(parts, " ")
+}
+
+fn attempt(endpoint: str, params: Vec<(str, str)>, method: str, data: str) -> str needs { std.sys.Process } fails { std.sys.IoError, TregError } {
+    let args: Vec<str> = ["call".clone(), endpoint.clone()]
+    for pair in params {
+        args.push("--query".clone())
+        args.push("${pair.0}=${pair.1}")
+    }
+    if !method.is_empty() {
+        args.push("--method".clone())
+        args.push(method.clone())
+    }
+    if !data.is_empty() {
+        args.push("--data".clone())
+        args.push(data.clone())
+    }
+    let cmd = std.sys.command("treg")
+    for a in args { cmd.args.push(a.clone()) }
+    std.sys.timeout(mut cmd, 180_000_000_000)
+    let out = std.sys.Process.run_status(cmd)?
+    if ok_exit(out.status) { return out.stdout.clone() }
+    fail TregError.Said { said: short("${out.stderr} ${out.stdout}") }
+}
+
+// The id to call next, and whether it costs money. A refused free call is tried again as a paid one.
+fn call(mut r: Runner, endpoint: str, params: Vec<(str, str)>, method: str, data: str) -> str needs { std.sys.Process } fails { std.sys.IoError, TregError } {
+    if r.free {
+        let refused = false
+        let answer = attempt("${endpoint}:free", params.clone(), method.clone(), data.clone()) catch {
+            TregError.Said { said } => {
+                let said_owned = said.clone()
+                if said_owned.contains("sponsored_refused") { refused = true; "" } else { fail TregError.Said { said: said_owned } }
+            },
+            _ => ?,
+        }
+        if !refused { return answer }
+        r.free = false
+    }
+    r.paid += 1
+    if r.paid > MOST_PAID { fail .TooManyPaid }
+    attempt(endpoint, params, method, data)?
+}
+
+fn num_of(cell: std.json.DocNode) -> i64 {
+    if cell.as_i64() is .Some(x) { return x }
+    if cell.as_f64() is .Some(f) { return f.to_i64() }
+    0
+}
+
+fn str_of(cell: std.json.DocNode) -> str {
+    if cell.as_str() is .Some(s) { return s }
+    ""
+}
+
+fn row_int(row: std.json.DocNode, i: u64) -> i64 {
+    if row.at(i) is .Some(cell) { return num_of(cell) }
+    0
+}
+
+fn row_str(row: std.json.DocNode, i: u64) -> str {
+    if row.at(i) is .Some(cell) { return str_of(cell) }
+    ""
+}
+
+fn row_bool(row: std.json.DocNode, i: u64) -> bool {
+    if row.at(i) is .Some(cell) {
+        if cell.as_bool() is .Some(b) { return b }
+    }
+    false
+}
+
+fn search_one(mut r: Runner, query: str, days: str, order: str, since: str) -> Vec<cybergtm.posts.Post> needs { std.sys.Process } fails { std.sys.IoError, TregError } {
+    let fields = "[.id,.text,.createdUtc,.likeCount,.replyCount,.retweetCount,.quoteCount,.viewCount,.authorId,.authorUsername,.authorName,.authorFollowers,.authorVerified,.authorVerificationType]"
+    let jq = "{rows: [.data.items[] | $fields]}"
+    let body = SearchBody { query: complete(query, days, since), limit: PAGE, query_type: order.clone() }
+    let params: Vec<(str, str)> = [("jq".clone(), jq.clone())]
+    let text = call(mut r, SEARCH_ENDPOINT, params, "POST".clone(), std.json.encode(body))?
+    let doc = std.json.Doc.parse(text) catch { _ => fail .Broken { why: short(text) } }
+    let root = doc.root()
+    let out: Vec<cybergtm.posts.Post> = []
+    let rows_ok = false
+    if root.get("output") is .Some(o) {
+        if o.get("rows") is .Some(rows) {
+            if rows.is_array() {
+                rows_ok = true
+                for i in 0..rows.len() {
+                    if rows.at(i) is .Some(row) {
+                        let account = cybergtm.posts.Author {
+                            id: row_str(row, 8),
+                            username: row_str(row, 9),
+                            name: row_str(row, 10),
+                            followers: row_int(row, 11),
+                            verified: row_bool(row, 12),
+                            verification_type: row_str(row, 13),
+                        }
+                        out.push(cybergtm.posts.Post {
+                            id: row_str(row, 0),
+                            text: row_str(row, 1),
+                            created_at: row_int(row, 2),
+                            likes: row_int(row, 3),
+                            replies: row_int(row, 4),
+                            reposts: row_int(row, 5),
+                            quotes: row_int(row, 6),
+                            views: row_int(row, 7),
+                            account,
+                            query: query.clone(),
+                        })
+                    }
+                }
+            }
+        }
+    }
+    if !rows_ok { fail .Broken { why: short("unexpected search answer: ${text}") } }
+    out
+}
+
+fn add_known(mut all: Vec<cybergtm.people.Known>, mut at: Map<str, u64>, row: std.json.DocNode, follows_us: bool) {
+    let id = if row.get("id") is .Some(v) { str_of(v) } else { "" }
+    if id.is_empty() { return }
+    if at.lookup(id.clone()) is .Some(i) {
+        all[i].follows_us = all[i].follows_us || follows_us
+        all[i].we_follow = all[i].we_follow || !follows_us
+        return
+    }
+    let k = cybergtm.people.Known {
+        id: id.clone(), username: "", name: "", bio: "", location: "", followers: 0, following: 0,
+        follows_us, we_follow: !follows_us,
+    }
+    if row.get("userName") is .Some(v) { k.username = str_of(v) }
+    if row.get("name") is .Some(v) { k.name = str_of(v) }
+    if row.get("description") is .Some(v) { k.bio = str_of(v) }
+    if row.get("location") is .Some(v) { k.location = str_of(v) }
+    if row.get("followers") is .Some(v) { k.followers = num_of(v) }
+    if row.get("following") is .Some(v) { k.following = num_of(v) }
+    at.insert(id, all.len())
+    all.push(k)
+}
+
+// Everybody the account follows and everybody who follows it.
+fn circle(mut r: Runner, account: str) -> Vec<cybergtm.people.Known> needs { std.sys.Process } fails { std.sys.IoError, TregError } {
+    let all: Vec<cybergtm.people.Known> = []
+    let at = Map.new<str, u64>()
+    let kinds: Vec<str> = ["followers".clone(), "following".clone()]
+    for kind in kinds {
+        let cursor = ""
+        let more = true
+        while more {
+            let params: Vec<(str, str)> = [("userName".clone(), account.clone())]
+            if !cursor.is_empty() { params.push(("cursor".clone(), cursor.clone())) }
+            let text = call(mut r, "getxapi.x.user.${kind}", params, "", "")?
+            let doc = std.json.Doc.parse(text) catch { _ => fail .Broken { why: short("${kind}: ${text}") } }
+            let root = doc.root()
+            let found = false
+            let next = ""
+            let has_more = false
+            if root.get(kind) is .Some(list) {
+                if list.is_array() {
+                    found = true
+                    for i in 0..list.len() {
+                        if list.at(i) is .Some(row) { add_known(mut all, mut at, row, kind == "followers") }
+                    }
+                }
+            }
+            if root.get("next_cursor") is .Some(v) { next = str_of(v) }
+            if root.get("has_more") is .Some(v) { if v.as_bool() is .Some(b) { has_more = b } }
+            if !found { fail .Broken { why: "${kind}: no list came back" } }
+            cursor = next.clone()
+            more = has_more && !cursor.is_empty()
+        }
+    }
+    all
+}
+
+/// Who in the owner's circle follows somebody. Only the newest followers are read, so a big account may share more.
+fn shared_one(mut r: Runner, handle: str, circle: Set<str>) -> cybergtm.people.Sharer needs { std.sys.Process } fails { std.sys.IoError, TregError } {
+    let known: Vec<str> = []
+    let read: i64 = 0
+    let cursor = ""
+    let page: i64 = 0
+    while page < FOLLOWER_PAGES {
+        let params: Vec<(str, str)> = [("userName".clone(), handle.clone())]
+        if !cursor.is_empty() { params.push(("cursor".clone(), cursor.clone())) }
+        let text = call(mut r, "getxapi.x.user.followers", params, "", "")?
+        let doc = std.json.Doc.parse(text) catch { _ => fail .Broken { why: short(text) } }
+        let root = doc.root()
+        let found = false
+        if root.get("followers") is .Some(list) {
+            if list.is_array() {
+                found = true
+                read += list.len().to_i64()
+                for i in 0..list.len() {
+                    if list.at(i) is .Some(row) {
+                        if row.get("id") is .Some(v) {
+                            let id = str_of(v)
+                            if circle.contains(id.clone()) { known.push(id) }
+                        }
+                    }
+                }
+            }
+        }
+        if !found { fail .Broken { why: "no followers came back" } }
+        let next = ""
+        let has_more = false
+        if root.get("next_cursor") is .Some(v) { next = str_of(v) }
+        if root.get("has_more") is .Some(v) { if v.as_bool() is .Some(b) { has_more = b } }
+        cursor = next.clone()
+        page += 1
+        if !has_more || cursor.is_empty() { break }
+    }
+    cybergtm.people.Sharer { handle: handle.clone(), read, known }
+}
+
+fn seconds_of(iso: str) -> i64 {
+    // "2026-12-28T12:34:56.000Z" as Unix seconds, or 0.
+    if iso.len() < 19 { return 0 }
+    let day = std.time.parse_date(iso[0..10]) catch { _ => return 0 }
+    let days = std.time.days_from_civil(day)
+    let time = iso[11..19].clone()
+    let hhmmss = time.split(":")
+    if hhmmss.len() != 3 { return 0 }
+    let h = std.text.parse_i64(hhmmss[0].clone()) catch { _ => return 0 }
+    let m = std.text.parse_i64(hhmmss[1].clone()) catch { _ => return 0 }
+    let s = std.text.parse_i64(hhmmss[2].clone()) catch { _ => return 0 }
+    days * 86400 + h * 3600 + m * 60 + s
+}
+
+fn post(mut r: Runner, id: str) -> Vec<cybergtm.posts.Post> needs { std.sys.Process } fails { std.sys.IoError, TregError } {
+    let params: Vec<(str, str)> = [("id".clone(), id.clone())]
+    let text = call(mut r, POST_ENDPOINT, params, "GET".clone(), "")?
+    let doc = std.json.Doc.parse(text) catch { _ => fail .Broken { why: short(text) } }
+    let root = doc.root()
+    let out: Vec<cybergtm.posts.Post> = []
+    let missing = false
+    if root.get("data") is .Some(d) {
+        if d.get("id") is .Some(idc) {
+            let pid = str_of(idc)
+            let body = if d.get("text") is .Some(v) { str_of(v) } else { "" }
+            let created = if d.get("createdAt") is .Some(v) { seconds_of(str_of(v)) } else { 0 }
+            let likes = if d.get("likeCount") is .Some(v) { num_of(v) } else { 0 }
+            let replies = if d.get("replyCount") is .Some(v) { num_of(v) } else { 0 }
+            let reposts = if d.get("retweetCount") is .Some(v) { num_of(v) } else { 0 }
+            let quotes = if d.get("quoteCount") is .Some(v) { num_of(v) } else { 0 }
+            let views = if d.get("viewCount") is .Some(v) { num_of(v) } else { 0 }
+            if d.get("author") is .Some(by) {
+                let aid = if by.get("id") is .Some(v) { str_of(v) } else { "" }
+                let username = if by.get("userName") is .Some(v) { str_of(v) } else { "" }
+                let name = if by.get("name") is .Some(v) { str_of(v) } else { "" }
+                let followers = if by.get("followers") is .Some(v) { num_of(v) } else { 0 }
+                let verified = if by.get("isBlueVerified") is .Some(v) { if v.as_bool() is .Some(b) { b } else { false } } else { false }
+                let account = cybergtm.posts.Author { id: aid, username, name, followers, verified, verification_type: "" }
+                out.push(cybergtm.posts.Post { id: pid, text: body, created_at: created, likes, replies, reposts, quotes, views, account, query: "" })
+            } else { missing = true }
+        } else { missing = true }
+    } else { missing = true }
+    if missing { fail .Broken { why: "no post came back" } }
+    out
+}
+
+fn add_error(mut errors: Vec<str>, item: str, e: TregError) {
+    match e {
+        .TooManyPaid => errors.push("${item}: ${MOST_PAID} paid calls is the most for one run"),
+        .Said { said } => errors.push("${item}: ${said}"),
+        .Broken { why } => errors.push("${item}: ${why}"),
+    }
+}
+
+/// Runs a search over all days it is asked for, and says which searches ran to the end.
+fn search(mut r: Runner, searches: Vec<cybergtm.posts.Days>, since: str, mut errors: Vec<str>) -> (Vec<cybergtm.posts.Post>, Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, TregError } {
+    let orders: Vec<str> = ["Latest".clone(), "Top".clone()]
+    let posts: Vec<cybergtm.posts.Post> = []
+    let asked: Vec<str> = []
+    let finished = Map.new<str, i64>()
+    let paid_out = false
+    for one in searches {
+        if !asked.contains(one.query.clone()) { asked.push(one.query.clone()) }
+        for order in orders.clone() {
+            if paid_out { break }
+            let none_posts: Vec<cybergtm.posts.Post> = []
+            let found = search_one(mut r, one.query.clone(), one.days.clone(), order.clone(), since.clone()) catch {
+                TregError.TooManyPaid => { paid_out = true; errors.push("${MOST_PAID} paid calls is the most for one run".clone()); none_posts },
+                TregError.Said { said } => { errors.push("${one.query}: ${said}"); none_posts },
+                TregError.Broken { why } => { errors.push("${one.query}: ${why}"); none_posts },
+                _ => ?,
+            }
+            if paid_out { break }
+            let seen = finished.lookup(one.query.clone()) ?? 0
+            finished.insert(one.query.clone(), seen + 1)
+            for p in found { posts.push(p.clone()) }
+        }
+    }
+    let ran: Vec<str> = []
+    for query in asked {
+        let want = 0
+        for one in searches { if one.query == query { want += orders.len().to_i64() } }
+        let have = finished.lookup(query.clone()) ?? 0
+        if have == want { ran.push(query.clone()) }
+    }
+    (posts, ran)
+}
+
+/// The whole treg bridge: one ask, one answer. A failed call is listed in `errors`, as the old bridge did.
+pub fn run(q: cybergtm.bridge.TregAsk) -> cybergtm.bridge.TregSays needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let since = since_date()
+    let errors: Vec<str> = []
+    let r = Runner { free: true, paid: 0 }
+    let posts: Vec<cybergtm.posts.Post> = []
+    let ran: Vec<str> = []
+    let known: Vec<cybergtm.people.Known> = []
+    let sharers: Vec<cybergtm.people.Sharer> = []
+    if q.kind == "search" {
+        let no_posts: Vec<cybergtm.posts.Post> = []
+        let no_ran: Vec<str> = []
+        let (found, done) = search(mut r, q.searches, since, mut errors) catch {
+            TregError.TooManyPaid => { errors.push("${MOST_PAID} paid calls is the most for one run".clone()); (no_posts, no_ran) },
+            TregError.Said { said } => { errors.push("search: ${said}"); (no_posts, no_ran) },
+            TregError.Broken { why } => { errors.push("search: ${why}"); (no_posts, no_ran) },
+            _ => ?,
+        }
+        posts = found
+        ran = done
+    } else if q.kind == "post" {
+        let no_posts: Vec<cybergtm.posts.Post> = []
+        let found = post(mut r, q.post_id.clone()) catch {
+            TregError.TooManyPaid => { errors.push("${q.post_id}: ${MOST_PAID} paid calls is the most for one run".clone()); no_posts },
+            TregError.Said { said } => { errors.push("${q.post_id}: ${said}"); no_posts },
+            TregError.Broken { why } => { errors.push("${q.post_id}: ${why}"); no_posts },
+            _ => ?,
+        }
+        for p in found { posts.push(p.clone()) }
+    } else if q.kind == "circle" {
+        for handle in q.handles {
+            let no_known: Vec<cybergtm.people.Known> = []
+            let found = circle(mut r, handle.clone()) catch {
+                TregError.TooManyPaid => { errors.push("@${handle}: ${MOST_PAID} paid calls is the most for one run".clone()); no_known },
+                TregError.Said { said } => { errors.push("@${handle}: ${said}"); no_known },
+                TregError.Broken { why } => { errors.push("@${handle}: ${why}"); no_known },
+                _ => ?,
+            }
+            for k in found { known.push(k.clone()) }
+        }
+    } else if q.kind == "shared" {
+        let circle_set = Set.new<str>()
+        for id in q.circle { circle_set.insert(id.clone()) }
+        for handle in q.handles {
+            let one = shared_one(mut r, handle.clone(), circle_set.clone()) catch {
+                TregError.TooManyPaid => { errors.push("@${handle}: ${MOST_PAID} paid calls is the most for one run".clone()); cybergtm.people.Sharer { handle: handle.clone(), read: 0, known: [] } },
+                TregError.Said { said } => { errors.push("@${handle}: ${said}"); cybergtm.people.Sharer { handle: handle.clone(), read: 0, known: [] } },
+                TregError.Broken { why } => { errors.push("@${handle}: ${why}"); cybergtm.people.Sharer { handle: handle.clone(), read: 0, known: [] } },
+                _ => ?,
+            }
+            sharers.push(one)
+        }
+    }
+    for problem in errors.clone() { std.sys.Stdio.eprintln("treg: $problem") }
+    cybergtm.bridge.TregSays { posts, ran, known, sharers, errors }
+}

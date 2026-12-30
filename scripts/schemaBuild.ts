@@ -3,8 +3,9 @@
 //   bun scripts/schemaBuild.ts --check   fail when either is out of date
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = join(dirname(new URL(import.meta.url).pathname), "..");
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const spec = Bun.YAML.parse(readFileSync(join(root, "schema.yaml"), "utf8")) as {
   version: number;
   enums: Record<string, string[]>;

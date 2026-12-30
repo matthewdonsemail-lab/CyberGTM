@@ -14,7 +14,7 @@ fn sort_posts(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.
     let items = cybergtm.posts.unread()?
     if items.is_empty() { return }
     let asked = items.len()
-    let says = cybergtm.bridge.subq<cybergtm.posts.Written, cybergtm.posts.Reading>("posts", items, [])?
+    let says = cybergtm.bridge.posts(items, [])
     for r in says.readings { cybergtm.posts.save_reading(r)? }
     cybergtm.posts.save_run("posts", says.readings.len().to_i64(), says.input_tokens, now)?
     say("SubQ Snap sorted ${says.readings.len()} of $asked new posts")?
@@ -25,7 +25,7 @@ fn decide_fits(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys
     let items = cybergtm.posts.undecided()?
     if items.is_empty() { return }
     let asked = items.len()
-    let says = cybergtm.bridge.subq<cybergtm.posts.Written, cybergtm.posts.Fit>("fits", items, cybergtm.posts.judged()?)?
+    let says = cybergtm.bridge.fits(items, cybergtm.posts.judged()?)
     for f in says.readings { cybergtm.posts.save_fit(f)? }
     cybergtm.posts.save_run("fits", says.readings.len().to_i64(), says.input_tokens, now)?
     say("SubQ Snap decided on ${says.readings.len()} of $asked posts and their writers")?
@@ -42,7 +42,7 @@ fn circle(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoEr
 fn guess(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
     let items = cybergtm.posts.unguessed()?
     if items.is_empty() { return }
-    let says = cybergtm.bridge.subq<cybergtm.posts.Written, cybergtm.posts.Fit>("fits", items, cybergtm.posts.judged()?)?
+    let says = cybergtm.bridge.fits(items, cybergtm.posts.judged()?)
     for f in says.readings { cybergtm.posts.save_guess(f)? }
     cybergtm.posts.save_run("guesses", says.readings.len().to_i64(), says.input_tokens, now)?
 }
@@ -70,7 +70,7 @@ fn rank(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoErro
     let pool = cybergtm.posts.pool()?
     if pool.is_empty() { return }
     let asked = pool.len()
-    let says = cybergtm.bridge.subq<cybergtm.posts.Pooled, cybergtm.posts.Ranked>("rank", pool, cybergtm.posts.judged()?)?
+    let says = cybergtm.bridge.rank(pool, cybergtm.posts.judged()?)
     for k in says.readings { cybergtm.posts.save_rank(k)? }
     cybergtm.posts.save_run("rank", says.readings.len().to_i64(), says.input_tokens, now)?
     say("SubQ Savant ranked ${says.readings.len()} of $asked posts\n")?
@@ -118,7 +118,7 @@ fn search(queries: Vec<str>, now: i64) needs { cybergtm.bridge.World, sql.Db } f
 fn search_again(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, sql.Error } {
     let good = cybergtm.posts.best(LEARNS_FROM)?
     if good.is_empty() { return }
-    let says = cybergtm.bridge.new_searches(good, cybergtm.posts.used()?)?
+    let says = cybergtm.bridge.new_searches(good, cybergtm.posts.used()?)
     cybergtm.posts.save_run("searches", says.readings.len().to_i64(), says.input_tokens, now)?
     let fresh: Vec<str> = []
     if says.readings.is_empty() { return }
@@ -153,7 +153,7 @@ fn corpus(now: i64) needs { cybergtm.bridge.World, sql.Db } fails { std.sys.IoEr
     let items = cybergtm.corpus.unread()?
     say("${saved.len()} of your tweets loaded, ${items.len()} not sorted yet")?
     if items.is_empty() { return }
-    let says = cybergtm.bridge.subq<cybergtm.posts.Item, cybergtm.corpus.Reading>("own", items, [])?
+    let says = cybergtm.bridge.own(items)
     for r in says.readings { cybergtm.corpus.save_reading(r)? }
     cybergtm.posts.save_run("own", says.readings.len().to_i64(), says.input_tokens, now)?
     say("SubQ Snap sorted ${says.readings.len()}")?
@@ -314,7 +314,7 @@ fn queue(after: i64, enqueue: str, now: i64) needs { std.sys.Stdio, sql.Db } fai
     }
 }
 
-fn run(cmd: Cmd) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
+fn run(cmd: Cmd) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env, http.Client } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
     std.sys.Fs.make_dir_all("data")?
     if cmd is .Send { by, window, min_gap, live } {
         send(by, window, min_gap, live)?
@@ -352,7 +352,7 @@ fn run(cmd: Cmd) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clo
 }
 
 pub fn main() -> u8 fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, sql.Error } {
-    provide { std.sys.Host } {
+    provide { http.Client.Host } {
         let cmd = cli.parse_self<Cmd>() catch { u => {
             std.sys.Stdio.write_out(u.message)?
             return u.code
