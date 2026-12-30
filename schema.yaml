@@ -119,3 +119,44 @@ indexes:
   - "CREATE INDEX steps_lead ON steps(lead_id, seq)"
   - "CREATE INDEX steps_run ON steps(run_id, seq)"
   - "CREATE INDEX campaign_searches_campaign ON campaign_searches(campaign_id)"
+
+# The log MCP tools CyberGTM calls. Read off log's tools/list on 29 Dec 2026 (451 tools);
+# `required` stirs the argument check in Blood. Names here become cybergtm.generated.TOOL_* constants.
+mcp:
+  log_tools:
+    twitterPosts:
+      required: [account, user]
+      props: {account: string, user: string, limit: integer, media: boolean, json: boolean}
+    twitterNotifications:
+      required: [account]
+      props: {account: string, type: string, since: string, post: string, full: boolean, pages: integer, stored: boolean, limit: integer, json: boolean}
+    twitterQueueShow:
+      required: [account]
+      props: {account: string, all: boolean, json: boolean, waitMs: integer}
+    twitterQueueSend:
+      required: [account, targets, by]
+      props: {account: string, targets: string, by: string, action: string, window: string, minGap: integer, newPeopleOnly: boolean, force: boolean, json: boolean, waitMs: integer}
+    twitterQueueSendLive:
+      required: [account, targets, by, confirmLive]
+      props: {account: string, targets: string, by: string, action: string, window: string, minGap: integer, newPeopleOnly: boolean, force: boolean, json: boolean, confirmLive: boolean, waitMs: integer, playHandle: string}
+    twitterFollow:
+      required: [account, userId]
+      props: {account: string, userId: string, approvedBy: string, force: boolean, json: boolean}
+    twitterFollowLive:
+      required: [account, userId, approvedBy, confirmLive]
+      props: {account: string, userId: string, approvedBy: string, force: boolean, json: boolean, confirmLive: boolean, playHandle: string}
+    voice:
+      required: [to]
+      props: {to: string, text: string, options: array, context: string, with: string, spoken: boolean, publicReply: boolean, json: boolean}
+    tregSearch:
+      required: [query]
+      props: {query: array, limit: integer, json: boolean}
+    tregCall:
+      required: [id]
+      props: {id: string, params: string, path: string, method: string, data: string, await: boolean, maxItems: integer, fields: array, where: array, raw: boolean, approvedBy: string, json: boolean}
+    tregCallLive:
+      required: [id, confirmLive]
+      props: {id: string, params: string, path: string, method: string, data: string, await: boolean, maxItems: integer, fields: array, where: array, raw: boolean, approvedBy: string, json: boolean, confirmLive: boolean}
+    tregGet:
+      required: [id]
+      props: {id: string, json: boolean}

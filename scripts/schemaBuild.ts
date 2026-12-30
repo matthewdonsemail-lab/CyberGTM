@@ -10,6 +10,7 @@ const spec = Bun.YAML.parse(readFileSync(join(root, "schema.yaml"), "utf8")) as 
   enums: Record<string, string[]>;
   tables: Record<string, { columns: Record<string, { type: string; pk?: boolean; autoincrement?: boolean; unique?: boolean; enum?: string; ref?: string; default?: string | number }>; primary_key?: string[]; unique?: string[][] }>;
   indexes?: string[];
+  mcp?: { log_tools?: Record<string, { required: string[]; props: Record<string, string> }> };
 };
 
 const SQL: Record<string, string> = { text: "TEXT", integer: "INTEGER", real: "REAL", boolean: "INTEGER" };
@@ -69,7 +70,15 @@ const md = [
   "",
 ].join("\n");
 
+const snake = (n: string) => n.replace(/[A-Z]/g, (m) => "_" + m.toLowerCase()).toUpperCase();
+const logTools = Object.keys(spec.mcp?.log_tools ?? {});
+const toolsBlood = `// Written by scripts/schemaBuild.ts from schema.yaml. Do not edit by hand.
+namespace cybergtm.generated
+
+// The log MCP tools CyberGTM calls, one constant each.
+` + logTools.map((n) => `pub const TOOL_${snake(n)}: str = ${JSON.stringify(n)}`).join("\n") + "\n";
 const out: [string, string][] = [
+  [join(root, "src/generated/log_tools.blood"), toolsBlood],
   [join(root, "src/generated/plays.blood"), blood],
   [join(root, "docs/schema.md"), md],
 ];

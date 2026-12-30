@@ -1,0 +1,16 @@
+// Written by scripts/schemaBuild.ts from schema.yaml. Do not edit by hand.
+namespace cybergtm.generated
+
+// The log MCP tools CyberGTM calls, one constant each.
+pub const TOOL_TWITTER_POSTS: str = "twitterPosts"
+pub const TOOL_TWITTER_NOTIFICATIONS: str = "twitterNotifications"
+pub const TOOL_TWITTER_QUEUE_SHOW: str = "twitterQueueShow"
+pub const TOOL_TWITTER_QUEUE_SEND: str = "twitterQueueSend"
+pub const TOOL_TWITTER_QUEUE_SEND_LIVE: str = "twitterQueueSendLive"
+pub const TOOL_TWITTER_FOLLOW: str = "twitterFollow"
+pub const TOOL_TWITTER_FOLLOW_LIVE: str = "twitterFollowLive"
+pub const TOOL_VOICE: str = "voice"
+pub const TOOL_TREG_SEARCH: str = "tregSearch"
+pub const TOOL_TREG_CALL: str = "tregCall"
+pub const TOOL_TREG_CALL_LIVE: str = "tregCallLive"
+pub const TOOL_TREG_GET: str = "tregGet"
